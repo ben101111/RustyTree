@@ -10,8 +10,8 @@ pub use snapshot::{load, save};
 
 use crate::model::Index;
 use std::fs::{File, OpenOptions};
-use std::hash::{BuildHasher, RandomState};
-use std::io::{self, BufWriter, Write};
+
+use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, Prefix};
@@ -39,57 +39,41 @@ fn no_memory(_: std::collections::TryReserveError) -> io::Error {
     io::Error::new(io::ErrorKind::OutOfMemory, "Zu wenig Speicher")
 }
 
-/// Transient exact-name table shared by validation and comparison. Store
-/// node numbers only. The existing index owns both names and parents.
-struct Names<'a> {
+/// Validate exact native sibling names under one directory at a time.
+/// The temporary map borrows names from the existing UTF-16 pool.
+fn children<'a>(
     index: &'a Index,
-    hash: RandomState,
-    slots: Vec<u32>,
+    id: u32,
+    cancel: &AtomicBool,
+) -> io::Result<std::collections::HashMap<&'a [u16], u32>> {
+    let mut map = std::collections::HashMap::new();
+    let mut len = 0;
+    for _ in index.children(id) {
+        check(cancel)?;
+        len += 1;
+    }
+    map.try_reserve(len).map_err(no_memory)?;
+    for child in index.children(id) {
+        check(cancel)?;
+        if map.insert(index.name(child), child).is_some() {
+            return Err(invalid("Ein Pfad kommt mehrfach im Bestand vor"));
+        }
+    }
+    Ok(map)
 }
 
-impl<'a> Names<'a> {
-    fn new(index: &'a Index, cancel: &AtomicBool) -> io::Result<Self> {
-        // The root (0) is never inserted and doubles as the empty sentinel.
-        // Two slots per node guarantee a terminating empty slot, even if all
-        // hashes collide. RandomState avoids predictable input clustering.
-        let count = index.nodes.len().max(1) * 2;
-        let mut slots = Vec::new();
-        slots.try_reserve_exact(count).map_err(no_memory)?;
-        slots.resize(count, 0);
-        let mut names = Self {
-            index,
-            hash: RandomState::new(),
-            slots,
-        };
-        for (id, node) in index.nodes.iter().enumerate().skip(1) {
-            check(cancel)?;
-            let slot = names.slot(node.parent, index.name(id as u32));
-            if names.slots[slot] != 0 {
-                return Err(invalid("Ein Pfad kommt mehrfach im Bestand vor"));
-            }
-            names.slots[slot] = id as u32;
+fn validate_names(index: &Index, cancel: &AtomicBool) -> io::Result<u32> {
+    let mut units = 0usize;
+    for (i, n) in index.nodes.iter().enumerate() {
+        check(cancel)?;
+        if i != 0 {
+            units += index.name(i as u32).len();
         }
-        Ok(names)
-    }
-
-    fn slot(&self, parent: u32, name: &[u16]) -> usize {
-        let mut i = self.hash.hash_one((parent, name)) as usize % self.slots.len();
-        loop {
-            let id = self.slots[i];
-            if id == 0 || (self.index.node(id).parent == parent && self.index.name(id) == name) {
-                return i;
-            }
-            i += 1;
-            if i == self.slots.len() {
-                i = 0;
-            }
+        if n.is_dir() {
+            children(index, i as u32, cancel)?;
         }
     }
-
-    fn get(&self, parent: u32, name: &[u16]) -> Option<u32> {
-        let id = self.slots[self.slot(parent, name)];
-        (id != 0).then_some(id)
-    }
+    u32::try_from(units).map_err(|_| invalid("Zu viele Namenszeichen"))
 }
 
 fn device_name(name: &str) -> bool {
@@ -143,7 +127,7 @@ fn document_path(path: &Path) -> io::Result<()> {
 fn write_new(
     path: &Path,
     cancel: &AtomicBool,
-    write: impl FnOnce(&mut BufWriter<&File>) -> io::Result<()>,
+    write: impl FnOnce(&File) -> io::Result<()>,
 ) -> io::Result<()> {
     check(cancel)?;
     document_path(path)?;
@@ -161,9 +145,8 @@ fn write_new(
             _ => e,
         })?;
     let result = (|| {
-        let mut buf = BufWriter::with_capacity(BUFFER, &file);
-        write(&mut buf)?;
-        buf.flush()?;
+        write(&file)?;
+        check(cancel)?;
         file.sync_all()?;
         check(cancel)
     })();

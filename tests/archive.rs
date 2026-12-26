@@ -3,6 +3,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Instant;
 use tiefgang::archive::{ChangeKind, Format, GroupRow, Scope, compare, export, load, save};
 use tiefgang::fs::{Entry, Volume};
 use tiefgang::model::{Identity, Index, Metric};
@@ -407,7 +408,7 @@ fn rejects_corrupt_truncated_and_structurally_impossible_files() {
     }
     raw[21] ^= 0x40;
     bad(&raw);
-    let root = 44 + 2 * 4;
+    let root = 48 + 2 * 4;
     let first = root + 31 + 16;
     let second = first + 31 + 4 + 16 + 24;
     let cases: &[(usize, &[u8])] = &[
@@ -417,10 +418,11 @@ fn rejects_corrupt_truncated_and_structurally_impossible_files() {
         (12, &[1]),           // filtered subset
         (16, &[255; 4]),      // count
         (20, &[255; 4]),      // issue count
-        (24, &[255; 8]),      // time reversed
-        (40, &[2]),           // invalid boolean
-        (42, &[255; 2]),      // root length
-        (44, &[0; 2]),        // embedded NUL
+        (24, &[255; 4]),      // name count
+        (28, &[255; 8]),      // time reversed
+        (44, &[2]),           // invalid boolean
+        (46, &[255; 2]),      // root length
+        (48, &[0; 2]),        // embedded NUL
         (root + 4, &[0]),     // root is not a directory
         (first, &[2]),        // invalid forward reference
         (first + 28, &[128]), // unknown flags
@@ -620,4 +622,68 @@ fn genuine_ntfs_scan_can_be_reopened_and_compared_after_source_disappears() {
         .collect();
     deltas.sort_unstable();
     assert_eq!(deltas, [-40, 250, 250, 460]);
+}
+
+/// Default covers multiple 128 KiB I/O blocks. An explicit benchmark run
+/// scales the same round trip to a million synthetic files, never a million
+/// filesystem objects. Only one snapshot is on the test volume at a time.
+#[test]
+fn buffered_snapshot_round_trip() {
+    let tmp = Data::new();
+    let config = std::env::var("TFG_ARCHIVE_BENCH").unwrap_or_default();
+    let (dirs, count, passes) = match config.as_str() {
+        "normal" => (10_000u32, 100u32, 3),
+        "wide" => (1, 1_000_000, 3),
+        _ => (25, 100, 1),
+    };
+    if passes > 1 {
+        let volume = tiefgang::fs::volume(&fs::canonicalize(&tmp.0).unwrap()).unwrap();
+        assert!(
+            volume.available > 512 * MIB,
+            "Mindestens 512 MiB freier Testplatz erforderlich"
+        );
+    }
+    let mut idx = Index::new(r"C:\Analyse\Wald".into());
+    idx.reserve(
+        (dirs * (count + 1)) as usize,
+        (dirs * (count * 16 + 12)) as usize,
+    )
+    .unwrap();
+    for i in 0..dirs {
+        let p = idx.push(0, dir(&format!("Baum{i:08}"), 1)).unwrap();
+        for j in 0..count {
+            let id = (u64::from(j) * 8111 % u64::from(count)) as u32;
+            let serial = i * count + id + dirs + 1;
+            let mut f = file(
+                &format!("Fall{id:08}.dat"),
+                0,
+                (u64::from(serial) % 53 + 1) * 4096,
+            );
+            f.identity.as_mut().unwrap().id[..4].copy_from_slice(&serial.to_le_bytes());
+            idx.push(p, f).unwrap();
+        }
+    }
+    idx.finish();
+    let path = tmp.0.join("Blocktest.tfg");
+    for run in 1..=passes {
+        let start = Instant::now();
+        save(&path, &idx, &GO).unwrap();
+        let write = start.elapsed();
+        let bytes = fs::metadata(&path).unwrap().len();
+        assert!(bytes > 128 * 1024);
+        let start = Instant::now();
+        let other = load(&path, &GO).unwrap();
+        let read = start.elapsed();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(idx.node(0).unique, other.node(0).unique);
+        assert_eq!(idx.nodes.len(), other.nodes.len());
+        let start = Instant::now();
+        let delta = compare(&idx, &other, Metric::Unique, &GO).unwrap();
+        let compare_time = start.elapsed();
+        assert!(delta.is_empty());
+        println!(
+            "Lauf {run} · {} Knoten · {bytes} B · Speichern {write:.2?} · Laden {read:.2?} · Vergleich {compare_time:.2?}",
+            idx.nodes.len()
+        );
+    }
 }

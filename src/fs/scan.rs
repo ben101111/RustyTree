@@ -3,13 +3,14 @@
 use super::{
     Entry, Identity, links,
     native::{File, NoMediaDialogs, bytes, open},
-    records::{self, Item},
+    records::{self, Item, Layout},
     source::{Source, parse},
 };
 use std::io;
 use std::path::Path;
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED,
+    ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_FUNCTION, ERROR_INVALID_LEVEL,
+    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED,
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 
@@ -30,7 +31,7 @@ fn id(value: FILE_ID_INFO) -> Option<Identity> {
 
 struct Context<'a> {
     source: &'a Source,
-    volume: Option<u64>,
+    parent: Option<Identity>,
     named: bool,
     start: u64,
     streams: Vec<u64>,
@@ -40,7 +41,7 @@ impl<'a> Context<'a> {
     fn new(source: &'a Source, dir: &File) -> Self {
         Self {
             source,
-            volume: dir.id().ok().map(|i| i.VolumeSerialNumber),
+            parent: dir.id().ok().and_then(id),
             named: dir.named_streams() != Some(false),
             start: crate::model::now(),
             streams: vec![0; 64],
@@ -86,7 +87,7 @@ impl<'a> Context<'a> {
         };
         e.identity = h.id().ok().and_then(id);
         if let Some(identity) = e.identity {
-            if self.volume.is_some_and(|v| v != identity.volume)
+            if self.parent.is_some_and(|v| v.volume != identity.volume)
                 || expected.is_some_and(|i| i != [0; 16] && i != [255; 16] && i != identity.id)
             {
                 e.skip = true;
@@ -201,7 +202,13 @@ pub fn root_entry(path: &Path) -> io::Result<Entry> {
 fn unsupported(e: &io::Error) -> bool {
     matches!(
         e.raw_os_error().map(|c| c as u32),
-        Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER)
+        Some(
+            ERROR_INVALID_FUNCTION
+                | ERROR_NOT_SUPPORTED
+                | ERROR_INVALID_PARAMETER
+                | ERROR_INVALID_LEVEL
+                | ERROR_CALL_NOT_IMPLEMENTED
+        )
     )
 }
 
@@ -215,6 +222,15 @@ pub fn enumerate(path: &Path, emit: impl FnMut(Entry) -> bool) -> io::Result<()>
 pub fn enumerate_checked(
     path: &Path,
     expected: Option<Identity>,
+    emit: impl FnMut(Entry) -> bool,
+) -> io::Result<()> {
+    read(path, expected, Layout::Extended, emit)
+}
+
+pub(super) fn read(
+    path: &Path,
+    expected: Option<Identity>,
+    mut layout: Layout,
     mut emit: impl FnMut(Entry) -> bool,
 ) -> io::Result<()> {
     let _mode = NoMediaDialogs::new();
@@ -229,29 +245,22 @@ pub fn enumerate_checked(
             "Keine lokale Ordnerauflistung möglich – Verweis oder Abrufrisiko",
         ));
     }
+    let mut context = Context::new(&source, &dir);
     if let Some(identity) = expected
-        && dir.id().ok().and_then(id) != Some(identity)
+        && context.parent != Some(identity)
     {
         return Err(io::Error::other(
             "Ordner oder Volume zwischenzeitlich ausgetauscht – Inhalt ausgelassen",
         ));
     }
-    let mut context = Context::new(&source, &dir);
     let mut buffer = vec![0u64; 8192];
-    let mut extended = true;
     let mut first = true;
     loop {
-        let class = match (extended, first) {
-            (true, true) => FileIdExtdDirectoryRestartInfo,
-            (true, false) => FileIdExtdDirectoryInfo,
-            (false, true) => FileFullDirectoryRestartInfo,
-            (false, false) => FileFullDirectoryInfo,
-        };
-        match dir.query(class, &mut buffer) {
+        match dir.query(layout.class(first), &mut buffer) {
             Ok(()) => {}
             Err(e) if e.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) => break,
-            Err(e) if first && extended && unsupported(&e) => {
-                extended = false;
+            Err(e) if first && unsupported(&e) => {
+                layout = layout.fallback().ok_or(e)?;
                 continue;
             }
             Err(e) => return Err(e),
@@ -259,7 +268,7 @@ pub fn enumerate_checked(
         first = false;
         let mut rest = bytes(&buffer);
         while !rest.is_empty() {
-            if let Some(item) = records::item(&mut rest, extended)?
+            if let Some(item) = records::item(&mut rest, layout)?
                 && !emit(context.child(&dir, item))
             {
                 return Ok(());

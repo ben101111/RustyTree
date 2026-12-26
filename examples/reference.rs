@@ -8,6 +8,8 @@ mod large;
 mod measure;
 #[path = "../tests/groundtruth/oracle.rs"]
 mod oracle;
+#[path = "reference/queries.rs"]
+mod queries;
 use std::io;
 use tiefgang::scan::{Control, scan};
 
@@ -32,6 +34,10 @@ fn main() -> io::Result<()> {
         Some("referenz") => {
             let path = target()?;
             measure::report("Referenz", |_| oracle::scan(&path), |v| Ok(*v))
+        }
+        Some("abfragen") => {
+            let count = std::env::args().nth(3).unwrap_or_else(|| "3".into());
+            queries::run(&target()?, count.parse().map_err(io::Error::other)?)
         }
         Some(
             method @ ("scanner" | "scanner-1" | "scanner-2" | "scanner-4" | "scanner-8"
@@ -87,7 +93,7 @@ fn main() -> io::Result<()> {
             Ok(())
         }
         _ => Err(io::Error::other(
-            "Aufruf mit daten, soll, bestand, scanner oder referenz",
+            "Aufruf mit daten, soll, bestand, scanner, referenz oder abfragen",
         )),
     }
 }

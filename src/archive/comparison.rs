@@ -1,6 +1,6 @@
 //! Exact relative names are matched under already paired parents. No absolute
 //! paths, lowercased strings, file reads or assumptions about enumeration order.
-use super::{Names, check, invalid, no_memory, snapshot::complete};
+use super::{check, children, invalid, no_memory, snapshot::complete};
 use crate::model::{Index, Metric, Node};
 use std::io;
 use std::path::{Component, Path, Prefix};
@@ -87,13 +87,6 @@ fn compatible(before: &Index, now: &Index) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum Match {
-    Found(u32),
-    Absent,
-    Unclear,
-}
-
 /// Keep logical lengths comparable when only an allocation or an identity is
 /// missing. A local read failure always invalidates its ancestor totals.
 struct Side<'a> {
@@ -125,24 +118,6 @@ impl<'a> Side<'a> {
     fn missing(&self, id: Option<u32>) -> bool {
         id.is_some_and(|id| self.gaps[id as usize])
     }
-}
-
-fn unmatched(index: &Index, parent: Match) -> Match {
-    match parent {
-        Match::Unclear => Match::Unclear,
-        Match::Found(id) if index.node(id).has_issue() || index.node(id).skipped() => {
-            Match::Unclear
-        }
-        _ => Match::Absent,
-    }
-}
-
-fn pairs(n: usize) -> io::Result<Vec<Match>> {
-    let mut list = Vec::new();
-    list.try_reserve_exact(n).map_err(no_memory)?;
-    list.resize(n, Match::Absent);
-    list[0] = Match::Found(0);
-    Ok(list)
 }
 
 fn classify(
@@ -217,54 +192,45 @@ pub fn compare(
     compatible(before, now)?;
     let old = Side::new(before, metric, cancel)?;
     let new = Side::new(now, metric, cancel)?;
-    let names = Names::new(before, cancel)?;
-    let mut current = pairs(now.nodes.len())?;
-    let mut previous = pairs(before.nodes.len())?;
+    let mut pending = vec![(0u32, 0u32)];
     let mut out = Vec::new();
     append(&mut out, &old, &new, Some(0), Some(0), false, metric)?;
-    for (i, node) in now.nodes.iter().enumerate().skip(1) {
+    while let Some((a, b)) = pending.pop() {
         check(cancel)?;
-        let parent = current[node.parent as usize];
-        let old_id = match parent {
-            Match::Found(id) => names.get(id, now.name(i as u32)),
-            _ => None,
-        };
-        current[i] = if let Some(id) = old_id {
-            if matches!(previous[id as usize], Match::Found(_)) {
-                return Err(invalid("Ein aktueller Pfad kommt mehrfach vor"));
+        let mut names = children(before, a, cancel)?;
+        let old_gap = before.node(a).has_issue() || before.node(a).skipped();
+        let new_gap = now.node(b).has_issue() || now.node(b).skipped();
+        // Non-root IDs are always positive. Zero means a name was seen in
+        // the newer tree, even when it did not occur in the previous one.
+        for y in now.children(b) {
+            check(cancel)?;
+            let name = now.name(y);
+            if names.len() == names.capacity() && !names.contains_key(name) {
+                names.try_reserve(1).map_err(no_memory)?;
             }
-            previous[id as usize] = Match::Found(i as u32);
-            Match::Found(id)
-        } else {
-            unmatched(before, parent)
-        };
-        append(
-            &mut out,
-            &old,
-            &new,
-            old_id,
-            Some(i as u32),
-            matches!(current[i], Match::Unclear),
-            metric,
-        )?;
-    }
-    drop(names);
-    drop(current);
-    // Propagate gaps across whole missing subtrees. An unreadable directory
-    // must not turn every child from the earlier inventory into a deletion.
-    for (i, node) in before.nodes.iter().enumerate().skip(1) {
-        check(cancel)?;
-        if !matches!(previous[i], Match::Found(_)) {
-            previous[i] = unmatched(now, previous[node.parent as usize]);
-            append(
-                &mut out,
-                &old,
-                &new,
-                Some(i as u32),
-                None,
-                matches!(previous[i], Match::Unclear),
-                metric,
-            )?;
+            match names.insert(name, 0) {
+                Some(0) => return Err(invalid("Ein aktueller Pfad kommt mehrfach vor")),
+                Some(x) => {
+                    append(&mut out, &old, &new, Some(x), Some(y), false, metric)?;
+                    if before.node(x).is_dir() || now.node(y).is_dir() {
+                        pending.try_reserve(1).map_err(no_memory)?;
+                        pending.push((x, y));
+                    }
+                }
+                None => {
+                    for id in std::iter::once(y).chain(now.descendants(y)) {
+                        check(cancel)?;
+                        append(&mut out, &old, &new, None, Some(id), old_gap, metric)?;
+                    }
+                }
+            }
+        }
+        // Every missing subtree inherits its enclosing directory's status.
+        for x in names.into_values().filter(|x| *x != 0) {
+            for id in std::iter::once(x).chain(before.descendants(x)) {
+                check(cancel)?;
+                append(&mut out, &old, &new, Some(id), None, new_gap, metric)?;
+            }
         }
     }
     Ok(out)

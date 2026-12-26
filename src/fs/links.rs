@@ -233,4 +233,24 @@ mod tests {
             &format!("{guid}foo").encode_utf16().collect::<Vec<_>>()
         ));
     }
+
+    #[test]
+    fn remote_and_other_volume_targets_are_never_probed() {
+        use super::super::source::parse;
+        use std::path::Path;
+        let remote = parse(Path::new(r"\\host\share\branch")).unwrap();
+        let local = parse(Path::new(r"C:\branch")).unwrap();
+        for (target, relative) in [
+            (r"\??\UNC\netz\freigabe\Extern", false),
+            (r"\??\Z:\Extern", false),
+            (r"\Device\Harddisk0", false),
+            (r"\\netz\freigabe", true),
+            (r"Datei:Strom", true),
+            (r"C:\Extern", true),
+        ] {
+            let target: Vec<_> = target.encode_utf16().collect();
+            assert!(local_target(&local, &target, relative).is_none());
+            assert!(local_target(&remote, &target, relative).is_none());
+        }
+    }
 }

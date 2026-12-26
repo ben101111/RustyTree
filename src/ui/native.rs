@@ -1,136 +1,226 @@
 //! Thread-affine Win32 helpers. Window and DC handles are borrowed from the UI
 //! thread. Synchronous messages never retain pointers to these local buffers.
 use super::*;
-use std::os::windows::ffi::{OsStrExt,OsStringExt};
-use std::ffi::{OsStr,OsString};
+use std::ffi::{OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
-pub fn wide(s:impl AsRef<OsStr>)->Vec<u16>{
+pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
 }
-pub fn caption(w:HWND,s:&str){
+pub fn caption(w: HWND, s: &str) {
     // SAFETY: NUL-terminated temporary lives through the synchronous call.
-    unsafe{SetWindowTextW(w,wide(s).as_ptr());}
+    unsafe {
+        SetWindowTextW(w, wide(s).as_ptr());
+    }
 }
-pub fn value(w:HWND)->OsString{
+pub fn value(w: HWND) -> OsString {
     // SAFETY: GetWindowTextW caps writes at the provided UTF-16 capacity.
-    unsafe{
-        let mut b=vec![0;GetWindowTextLengthW(w).max(0) as usize+1];
-        let n=GetWindowTextW(w,b.as_mut_ptr(),b.len() as i32);
+    unsafe {
+        let mut b = vec![0; GetWindowTextLengthW(w).max(0) as usize + 1];
+        let n = GetWindowTextW(w, b.as_mut_ptr(), b.len() as i32);
         OsString::from_wide(&b[..n.max(0) as usize])
     }
 }
-pub fn rect(w:HWND)->RECT{
-    let mut r=RECT::default();
+pub fn rect(w: HWND) -> RECT {
+    let mut r = RECT::default();
     // SAFETY: Output parameter only.
-    unsafe{GetClientRect(w,&mut r);}
+    unsafe {
+        GetClientRect(w, &mut r);
+    }
     r
 }
-pub fn show(w:HWND,visible:bool){
+pub fn show(w: HWND, visible: bool) {
     // SAFETY: Child belongs to the calling thread.
-    unsafe{ShowWindow(w,if visible{SW_SHOWNOACTIVATE}else{SW_HIDE});}
-}
-pub fn place(w:HWND,x:i32,y:i32,width:i32,height:i32){
-    // SAFETY: Position our child only. A null z-order handle is ignored.
-    unsafe{SetWindowPos(w,null_mut(),x,y,width.max(1),height.max(1),SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);}
-}
-pub fn invalidate(w:HWND){
-    // Do not pass a null HWND, which would invalidate all top-level windows.
-    if !w.is_null(){
-        // SAFETY: Null rectangle requests the entire client area.
-        unsafe{InvalidateRect(w,null(),0);}
+    unsafe {
+        ShowWindow(w, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
     }
 }
-pub fn focus(w:HWND){
+pub fn place(w: HWND, x: i32, y: i32, width: i32, height: i32) {
+    // SAFETY: Position our child only. A null z-order handle is ignored.
+    unsafe {
+        SetWindowPos(
+            w,
+            null_mut(),
+            x,
+            y,
+            width.max(1),
+            height.max(1),
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+pub fn invalidate(w: HWND) {
+    // Do not pass a null HWND, which would invalidate all top-level windows.
+    if !w.is_null() {
+        // SAFETY: Null rectangle requests the entire client area.
+        unsafe {
+            InvalidateRect(w, null(), 0);
+        }
+    }
+}
+pub fn focus(w: HWND) {
     // SAFETY: UI thread control.
-    unsafe{SetFocus(w);}
+    unsafe {
+        SetFocus(w);
+    }
 }
-pub fn ask_focus()->HWND{
+pub fn ask_focus() -> HWND {
     // SAFETY: No pointers are passed.
-    unsafe{GetFocus()}
+    unsafe { GetFocus() }
 }
-pub fn key_down(key:u16)->bool{
+pub fn key_down(key: u16) -> bool {
     // SAFETY: Pure query of a virtual key.
-    unsafe{GetKeyState(key as i32)<0}
+    unsafe { GetKeyState(key as i32) < 0 }
 }
-pub fn send(w:HWND,msg:u32,a:usize,b:isize)->isize{
+pub fn send(w: HWND, msg: u32, a: usize, b: isize) -> isize {
     // SAFETY: Private to this module tree. Call sites provide either scalar
     // arguments or Win32 structures valid through completion of SendMessage.
-    unsafe{SendMessageW(w,msg,a,b)}
+    unsafe { SendMessageW(w, msg, a, b) }
 }
-pub fn post(w:HWND,msg:u32,a:usize,b:isize){
+pub fn post(w: HWND, msg: u32, a: usize, b: isize) {
     // SAFETY: Queued messages carry scalar identifiers only.
-    unsafe{PostMessageW(w,msg,a,b);}
+    unsafe {
+        PostMessageW(w, msg, a, b);
+    }
 }
-pub fn child(parent:HWND,id:usize,class:&str,label:&str,style:u32)->HWND{
+pub fn child(parent: HWND, id: usize, class: &str, label: &str, style: u32) -> HWND {
     // SAFETY: Class and text are copied by Windows. The parent owns the
     // control. Its integer child ID is carried in the HMENU slot.
-    unsafe{
-        CreateWindowExW(0,wide(class).as_ptr(),wide(label).as_ptr(),
-            style|WS_CHILD|WS_TABSTOP|WS_CLIPSIBLINGS,0,0,0,0,parent,id as HMENU,GetModuleHandleW(null()),null())
+    unsafe {
+        CreateWindowExW(
+            0,
+            wide(class).as_ptr(),
+            wide(label).as_ptr(),
+            style | WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS,
+            0,
+            0,
+            0,
+            0,
+            parent,
+            id as HMENU,
+            GetModuleHandleW(null()),
+            null(),
+        )
     }
 }
 pub struct Font(pub HFONT);
-impl Font{
-    pub fn new(height:i32,weight:i32,name:&str)->Self{
+impl Font {
+    pub fn new(height: i32, weight: i32, name: &str) -> Self {
         // SAFETY: Parameter and string data are copied. The Font owns the GDI object.
-        Self(unsafe{CreateFontW(-height,0,0,0,weight,0,0,0,DEFAULT_CHARSET as u32,0,0,CLEARTYPE_QUALITY as u32,0,wide(name).as_ptr())})
+        Self(unsafe {
+            CreateFontW(
+                -height,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                CLEARTYPE_QUALITY as u32,
+                0,
+                wide(name).as_ptr(),
+            )
+        })
     }
 }
-impl Drop for Font{
-    fn drop(&mut self){
+impl Drop for Font {
+    fn drop(&mut self) {
         // SAFETY: Replaced only after controls switch font or are destroyed.
-        unsafe{DeleteObject(self.0);}
+        unsafe {
+            DeleteObject(self.0);
+        }
     }
 }
-pub fn popup(owner:HWND,items:&[(usize,&str)],pos:POINT)->usize{
+pub fn popup(owner: HWND, items: &[(usize, &str)], pos: POINT) -> usize {
     // SAFETY: The menu is populated synchronously and destroyed once the
     // modal tracking loop returns. String buffers are copied by the system.
-    unsafe{
-        let menu=CreatePopupMenu();
-        if menu.is_null(){return 0}
-        for &(id,label) in items{
-            AppendMenuW(menu,if id==0{MF_SEPARATOR}else{MF_STRING},id,wide(label).as_ptr());
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return 0;
         }
-        let choice=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,pos.x,pos.y,0,owner,null());
+        for &(id, label) in items {
+            AppendMenuW(
+                menu,
+                if id == 0 { MF_SEPARATOR } else { MF_STRING },
+                id,
+                wide(label).as_ptr(),
+            );
+        }
+        let choice = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            pos.x,
+            pos.y,
+            0,
+            owner,
+            null(),
+        );
         DestroyMenu(menu);
         choice as usize
     }
 }
-pub fn anchor(w:HWND)->POINT{
-    let mut r=RECT::default();
+pub fn anchor(w: HWND) -> POINT {
+    let mut r = RECT::default();
     // SAFETY: Output on our stack.
-    unsafe{GetWindowRect(w,&mut r);}
-    POINT{x:r.left,y:r.bottom}
+    unsafe {
+        GetWindowRect(w, &mut r);
+    }
+    POINT {
+        x: r.left,
+        y: r.bottom,
+    }
 }
-pub fn message(owner:HWND,text:&str){
+pub fn message(owner: HWND, text: &str) {
     // SAFETY: The modal dialog copies text during the call.
-    unsafe{MessageBoxW(owner,wide(text).as_ptr(),wide(PRODUCT).as_ptr(),MB_OK|MB_ICONINFORMATION);}
+    unsafe {
+        MessageBoxW(
+            owner,
+            wide(text).as_ptr(),
+            wide(PRODUCT).as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
 }
-pub fn browse(owner:HWND)->Option<PathBuf>{
+pub fn browse(owner: HWND) -> Option<PathBuf> {
     // SAFETY: COM is initialized on the calling thread. The dialog owns its
     // input strings only during the call. PIDLs returned by the shell use
     // the COM allocator. The destination length is in UTF-16 units.
-    unsafe{
-        let mut name=[0u16;260];
-        let title=wide("Ordner für die Analyse wählen");
-        let b=BROWSEINFOW{hwndOwner:owner,pszDisplayName:name.as_mut_ptr(),lpszTitle:title.as_ptr(),
-            ulFlags:BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE|BIF_EDITBOX|BIF_NONEWFOLDERBUTTON,..Default::default()};
-        let pidl=SHBrowseForFolderW(&b);
-        if pidl.is_null(){return None}
-        let mut buf=vec![0u16;32768];
-        let ok=SHGetPathFromIDListEx(pidl,buf.as_mut_ptr(),buf.len() as u32,0);
+    unsafe {
+        let mut name = [0u16; 260];
+        let title = wide("Ordner für die Analyse wählen");
+        let b = BROWSEINFOW {
+            hwndOwner: owner,
+            pszDisplayName: name.as_mut_ptr(),
+            lpszTitle: title.as_ptr(),
+            ulFlags: BIF_RETURNONLYFSDIRS
+                | BIF_NEWDIALOGSTYLE
+                | BIF_EDITBOX
+                | BIF_NONEWFOLDERBUTTON,
+            ..Default::default()
+        };
+        let pidl = SHBrowseForFolderW(&b);
+        if pidl.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 32768];
+        let ok = SHGetPathFromIDListEx(pidl, buf.as_mut_ptr(), buf.len() as u32, 0);
         CoTaskMemFree(pidl.cast());
-        let n=buf.iter().position(|&x|x==0)?;
-        (ok!=0 && n>0).then(||PathBuf::from(OsString::from_wide(&buf[..n])))
+        let n = buf.iter().position(|&x| x == 0)?;
+        (ok != 0 && n > 0).then(|| PathBuf::from(OsString::from_wide(&buf[..n])))
     }
 }
-pub fn drop_path(h:HDROP)->Option<PathBuf>{
+pub fn drop_path(h: HDROP) -> Option<PathBuf> {
     // SAFETY: Query size first, release the WM_DROPFILES handle exactly once.
-    unsafe{
-        let n=DragQueryFileW(h,0,null_mut(),0);
-        let mut name=vec![0u16;n as usize+1];
-        let len=DragQueryFileW(h,0,name.as_mut_ptr(),n+1);
+    unsafe {
+        let n = DragQueryFileW(h, 0, null_mut(), 0);
+        let mut name = vec![0u16; n as usize + 1];
+        let len = DragQueryFileW(h, 0, name.as_mut_ptr(), n + 1);
         DragFinish(h);
-        (len>0).then(||PathBuf::from(OsString::from_wide(&name[..len as usize])))
+        (len > 0).then(|| PathBuf::from(OsString::from_wide(&name[..len as usize])))
     }
 }

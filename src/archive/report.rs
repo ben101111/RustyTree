@@ -3,7 +3,7 @@
 use super::{Change, check, invalid, write_new};
 use crate::model::{Index, Metric, Node};
 use std::fmt::Write as _;
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -455,6 +455,8 @@ pub fn export(
     cancel: &AtomicBool,
 ) -> io::Result<()> {
     write_new(path, cancel, |out| {
-        render(out, index, scope, format, anonymous, metric, cancel)
+        let mut buf = BufWriter::with_capacity(super::BUFFER, out);
+        render(&mut buf, index, scope, format, anonymous, metric, cancel)?;
+        buf.flush()
     })
 }

@@ -8,8 +8,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_OPEN_NO_RECALL, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtOpenFile,
 };
 use windows_sys::Win32::Foundation::{
-    OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
-    STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
+    ERROR_HANDLE_EOF, GetLastError, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
+    RtlNtStatusToDosError, STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -93,6 +93,9 @@ pub(super) fn open(parent: Option<&File>, name: &[u16], list: bool) -> io::Resul
             unsafe { RtlNtStatusToDosError(status) } as i32,
         ));
     }
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::other("Kein gültiges Dateihandle erhalten"));
+    }
     // SAFETY: Exklusiver Besitz des von NtOpenFile erzeugten Handles.
     Ok(File(unsafe { OwnedHandle::from_raw_handle(raw) }))
 }
@@ -121,17 +124,66 @@ macro_rules! info {
     };
 }
 
+// BOOLEAN im SDK bedeutet null oder ungleich null. Beim Empfang der
+// Treiberantwort dürfen daher keine beliebigen Bytes in Rust-bool landen.
+#[derive(Default)]
+#[repr(C)]
+struct RawStandard {
+    allocated: i64,
+    logical: i64,
+    links: u32,
+    pending: u8,
+    directory: u8,
+}
+const _: () = assert!(
+    size_of::<RawStandard>() == size_of::<FILE_STANDARD_INFO>()
+        && std::mem::offset_of!(RawStandard, directory)
+            == std::mem::offset_of!(FILE_STANDARD_INFO, Directory)
+);
+
 impl File {
     info!(basic, FILE_BASIC_INFO, FileBasicInfo);
-    info!(standard, FILE_STANDARD_INFO, FileStandardInfo);
     info!(id, FILE_ID_INFO, FileIdInfo);
     info!(tag, FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo);
+
+    pub fn standard(&self) -> io::Result<FILE_STANDARD_INFO> {
+        let mut raw = RawStandard::default();
+        // SAFETY: Layout und Größe entsprechen FILE_STANDARD_INFO. Erst nach
+        // erfolgreicher synchroner Abfrage werden die BOOLEANs umgewandelt.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                self.0.as_raw_handle(),
+                FileStandardInfo,
+                (&raw mut raw).cast(),
+                size_of_val(&raw) as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(FILE_STANDARD_INFO {
+            AllocationSize: raw.allocated,
+            EndOfFile: raw.logical,
+            NumberOfLinks: raw.links,
+            DeletePending: raw.pending != 0,
+            Directory: raw.directory != 0,
+        })
+    }
 
     /// Variable Antwort mit 8-Byte-Ausrichtung. Längen und Offsets werden
     /// nochmals beim Dekodieren der Liste geprüft.
     pub fn query(&self, class: FILE_INFO_BY_HANDLE_CLASS, data: &mut [u64]) -> io::Result<()> {
         let size =
             u32::try_from(size_of_val(data)).map_err(|_| io::Error::other("Puffer zu groß"))?;
+        // Leere Antworten dürfen keinen alten Eintrag erneut liefern.
+        // Wort 0 enthält StreamNameLength, Wort 7 FileNameLength.
+        if data.len() < 8 {
+            return Err(io::Error::other("Puffer zu klein"));
+        }
+        data[0] = 0;
+        if class != FileStreamInfo {
+            data[7] = 0;
+        }
         // SAFETY: Synchroner Schreibzugriff auf data, in Bytes begrenzt.
         let ok = unsafe {
             GetFileInformationByHandleEx(
@@ -143,6 +195,12 @@ impl File {
         };
         if ok == 0 {
             Err(io::Error::last_os_error())
+        } else if class==FileStreamInfo && data[0]==0 &&
+            // SAFETY: Laut SDK kann auch ein erfolgreicher, leerer Aufruf
+            // FileStreamInfo über GetLastError das Listenende angeben.
+            unsafe {GetLastError()}==ERROR_HANDLE_EOF
+        {
+            Err(io::Error::from_raw_os_error(ERROR_HANDLE_EOF as i32))
         } else {
             Ok(())
         }

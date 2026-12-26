@@ -71,16 +71,47 @@ pub(super) struct Item {
     pub allocation: Option<u64>,
 }
 
-pub(super) fn item(rest: &mut &[u8], extended: bool) -> io::Result<Option<Item>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Layout {
+    Extended,
+    Full,
+    Both,
+}
+
+impl Layout {
+    pub fn fallback(self) -> Option<Self> {
+        match self {
+            Self::Extended => Some(Self::Full),
+            Self::Full => Some(Self::Both),
+            Self::Both => None,
+        }
+    }
+
+    pub fn class(self, first: bool) -> FILE_INFO_BY_HANDLE_CLASS {
+        match (self, first) {
+            (Self::Extended, true) => FileIdExtdDirectoryRestartInfo,
+            (Self::Extended, false) => FileIdExtdDirectoryInfo,
+            (Self::Full, true) => FileFullDirectoryRestartInfo,
+            (Self::Full, false) => FileFullDirectoryInfo,
+            (Self::Both, true) => FileIdBothDirectoryRestartInfo,
+            (Self::Both, false) => FileIdBothDirectoryInfo,
+        }
+    }
+}
+
+pub(super) fn item(rest: &mut &[u8], layout: Layout) -> io::Result<Option<Item>> {
     type E = FILE_ID_EXTD_DIR_INFO;
     type F = FILE_FULL_DIR_INFO;
-    // Beide Windows-SDK-Layouts besitzen bis einschließlich EaSize denselben Kopf.
+    type B = FILE_ID_BOTH_DIR_INFO;
+    // Die drei Windows-SDK-Layouts besitzen bis einschließlich EaSize denselben Kopf.
     const _: () = assert!(offset_of!(E, EaSize) == offset_of!(F, EaSize));
+    const _: () = assert!(offset_of!(E, EaSize) == offset_of!(B, EaSize));
+    let extended = layout == Layout::Extended;
     let raw = pop(rest)?;
-    let start = if extended {
-        offset_of!(E, FileName)
-    } else {
-        offset_of!(F, FileName)
+    let start = match layout {
+        Layout::Extended => offset_of!(E, FileName),
+        Layout::Full => offset_of!(F, FileName),
+        Layout::Both => offset_of!(B, FileName),
     };
     let n = name(raw, start, dword(raw, offset_of!(E, FileNameLength))?)?;
     if n == b".\0" || n == b".\0.\0" {
@@ -199,7 +230,7 @@ mod tests {
     fn rejects_bad_lengths_and_offsets() {
         for n in 0..128 {
             let r = vec![0u8; n];
-            assert!(item(&mut r.as_slice(), true).is_err());
+            assert!(item(&mut r.as_slice(), Layout::Extended).is_err());
             assert!(ads(&r, Some((0, 0))).is_err());
         }
         for offset in [1u32, 3, 5, 64, 128, u32::MAX] {

@@ -1,8 +1,10 @@
 pub const PRODUCT: &str = env!("PRODUCT");
-pub mod model;
-pub mod fs;
 pub mod archive;
+pub mod fs;
+pub mod model;
 pub mod scan;
 
-pub mod query;
+pub mod filter;
 pub mod format;
+pub mod lens;
+pub mod query;

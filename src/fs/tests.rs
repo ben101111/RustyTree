@@ -161,6 +161,57 @@ fn enumerate_checks_parent_and_can_stop() -> io::Result<()> {
 }
 
 #[test]
+fn all_directory_formats_return_the_same_files() -> io::Result<()> {
+    use super::records::Layout;
+    let mut t = Fixture::new()?;
+    for (name, len) in [
+        ("Ωmega und 東京.csv", 3),
+        ("Test.dat", 514),
+        ("Leere Datei", 0),
+    ] {
+        t.file(name, len)?;
+    }
+    let mut benchmark = None;
+    for layout in [Layout::Extended, Layout::Full, Layout::Both] {
+        let mut rows = Vec::new();
+        super::scan::read(&t.root, None, layout, |e| {
+            assert!(e.issue.is_empty(), "{e:?}");
+            rows.push((e.name, e.logical, e.allocated, e.identity, e.attr));
+            true
+        })?;
+        rows.sort();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(benchmark.get_or_insert_with(|| rows.clone()), &rows);
+    }
+    Ok(())
+}
+
+#[test]
+fn exclusive_directory_is_reported() -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let mut t = Fixture::new()?;
+    t.file("Zugriff", 500)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&t.root)?;
+    let error = super::enumerate(&t.root, |_| panic!("Exklusivsperre ignoriert")).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(32));
+    drop(lock);
+    let mut found = false;
+    super::enumerate(&t.root, |e| {
+        found = e.logical == 500;
+        true
+    })?;
+    assert!(found);
+    Ok(())
+}
+
+#[test]
 fn detects_directory_mutation() -> io::Result<()> {
     let mut t = Fixture::new()?;
     t.file("Vorher", 100)?;

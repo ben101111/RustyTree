@@ -1,17 +1,21 @@
 //! TFG v1 stores observations, never a trusted in-memory representation.
 //! Scalars are little endian. Fields are length-delimited, without padding.
 //! See docs/Bestand.md for the format and resource bounds.
-use super::{BUFFER, Names, check, document_path, invalid, no_memory, write_new};
+use super::{BUFFER, check, document_path, invalid, no_memory, validate_names, write_new};
 use crate::fs::{Entry, Volume};
 use crate::model::{Identity, Index};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
-use std::io::{self, BufReader, Read, Seek, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::AtomicBool;
-use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_SEQUENTIAL_SCAN, FILE_SHARE_READ};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN,
+    FILE_SHARE_READ,
+};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 const MAGIC: &[u8; 8] = b"TFGIDX\r\n";
@@ -32,8 +36,8 @@ fn guard(condition: bool) -> io::Result<()> {
 
 // CRC-32/ISO-HDLC checks accidental damage only. A matching checksum is
 // never a substitute for validating inputs from an untrusted file.
-const CRC_TABLE: [u32; 256] = {
-    let mut table = [0; 256];
+static CRC_TABLE: [[u32; 256]; 8] = {
+    let mut table = [[0; 256]; 8];
     let mut i = 0;
     while i < 256 {
         let mut x = i as u32;
@@ -42,29 +46,62 @@ const CRC_TABLE: [u32; 256] = {
             x = (x >> 1) ^ if x & 1 == 0 { 0 } else { 0xedb88320 };
             j += 1;
         }
-        table[i] = x;
+        table[0][i] = x;
         i += 1;
+    }
+    let mut r = 1;
+    while r < 8 {
+        i = 0;
+        while i < 256 {
+            let x = table[r - 1][i];
+            table[r][i] = (x >> 8) ^ table[0][x as u8 as usize];
+            i += 1;
+        }
+        r += 1;
     }
     table
 };
 
 fn update_crc(mut crc: u32, bytes: &[u8]) -> u32 {
-    for b in bytes {
-        crc = (crc >> 8) ^ CRC_TABLE[(crc as u8 ^ b) as usize];
+    let (blocks, tail) = bytes.as_chunks::<8>();
+    for b in blocks {
+        let [a, b, c, d, e, f, g, h] = (u64::from_le_bytes(*b) ^ u64::from(crc)).to_le_bytes();
+        crc = CRC_TABLE[7][a as usize]
+            ^ CRC_TABLE[6][b as usize]
+            ^ CRC_TABLE[5][c as usize]
+            ^ CRC_TABLE[4][d as usize]
+            ^ CRC_TABLE[3][e as usize]
+            ^ CRC_TABLE[2][f as usize]
+            ^ CRC_TABLE[1][g as usize]
+            ^ CRC_TABLE[0][h as usize];
+    }
+    for b in tail {
+        crc = (crc >> 8) ^ CRC_TABLE[0][(crc as u8 ^ b) as usize];
     }
     crc
 }
 
-struct Encoder<W> {
+struct Checksum<W> {
     out: W,
     crc: u32,
 }
 
+impl<W: Write> Write for Checksum<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let n = self.out.write(data)?;
+        self.crc = update_crc(self.crc, &data[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+struct Encoder<W>(W);
+
 impl<W: Write> Encoder<W> {
     fn raw(&mut self, data: &[u8]) -> io::Result<()> {
-        self.out.write_all(data)?;
-        self.crc = update_crc(self.crc, data);
-        Ok(())
+        self.0.write_all(data)
     }
 
     fn count(&mut self, length: usize) -> io::Result<()> {
@@ -278,12 +315,13 @@ fn check_entry(
     entry: &Entry,
     lengths: &mut Vec<u16>,
 ) -> io::Result<()> {
+    guard(entry.attr & 0x10 == 0 || entry.logical == 0)?;
     guard(!matches!((entry.ads, entry.allocated), (Some(ads), Some(total)) if ads > total))?;
     let n = if id == 0 {
         guard(parent == 0 && entry.attr & 0x10 != 0 && entry.name.is_empty())?;
         index.root.as_os_str().encode_wide().count()
     } else {
-        guard(parent < id && index.nodes[parent as usize].is_dir())?;
+        guard(parent < id && index.node(parent).is_dir() && !index.node(parent).skipped())?;
         let name = &entry.name;
         guard(!name.is_empty() && name != &[46] && name != &[46, 46])?;
         guard(!name.iter().any(|u| matches!(*u, 0 | 47 | 58 | 92)))?;
@@ -295,22 +333,25 @@ fn check_entry(
 }
 
 fn encode(out: impl Write, index: &Index, cancel: &AtomicBool) -> io::Result<()> {
-    let mut dst = Encoder { out, crc: u32::MAX };
+    let mut sum = Checksum { out, crc: u32::MAX };
+    let mut dst = Encoder(BufWriter::with_capacity(BUFFER, &mut sum));
     let entries = u32::try_from(index.nodes.len()).map_err(|_| invalid(BAD))?;
     let problems = u32::try_from(index.problems.len()).map_err(|_| invalid(BAD))?;
     guard(entries > 0 && root_ok(&index.root))?;
-    Names::new(index, cancel)?;
+    let units = validate_names(index, cancel)?;
     dst.raw(MAGIC)?;
     dst.raw(&VERSION.to_le_bytes())?;
     dst.raw(&METHOD.to_le_bytes())?;
     dst.raw(&0u32.to_le_bytes())?; // reserved, no persisted filters
     dst.raw(&entries.to_le_bytes())?;
     dst.raw(&problems.to_le_bytes())?;
+    dst.raw(&units.to_le_bytes())?;
     dst.raw(&index.started.to_le_bytes())?;
     dst.raw(&index.ended.to_le_bytes())?;
     dst.raw(&[u8::from(index.elevated), u8::from(index.volume.is_some())])?;
     dst.wide(&index.root.as_os_str().encode_wide().collect::<Vec<_>>())?;
     if let Some(v) = &index.volume {
+        guard(v.free <= v.total && root_ok(Path::new(&v.root)))?;
         dst.volume(v)?;
     }
     let mut lengths = Vec::new();
@@ -333,7 +374,9 @@ fn encode(out: impl Write, index: &Index, cancel: &AtomicBool) -> io::Result<()>
         dst.raw(&p.node.to_le_bytes())?;
         dst.text(&p.message)?;
     }
-    dst.out.write_all(&(!dst.crc).to_le_bytes())
+    dst.0.flush()?;
+    drop(dst);
+    sum.out.write_all(&(!sum.crc).to_le_bytes())
 }
 
 /// Speichert immer den gesamten abgeschlossenen Scan, unabhängig von der Ansicht.
@@ -375,9 +418,13 @@ fn decode(file: impl Read, len: u64, cancel: &AtomicBool) -> io::Result<Index> {
     }
     let entries = src.dword()?;
     let problems = src.dword()?;
+    let units = src.dword()?;
     // Even the shortest record takes 31 bytes, a problem at least 6 bytes.
     // Header-controlled values cannot cause an allocation beyond these bounds.
-    guard(entries > 0 && 44 + 31 * u64::from(entries) + 6 * u64::from(problems) <= len)?;
+    guard(
+        entries > 0
+            && 48 + 31 * u64::from(entries) + 6 * u64::from(problems) + 2 * u64::from(units) <= len,
+    )?;
     let required = len
         .saturating_mul(2)
         .saturating_add(288 * u64::from(entries) + 64 * u64::from(problems));
@@ -395,12 +442,13 @@ fn decode(file: impl Read, len: u64, cancel: &AtomicBool) -> io::Result<Index> {
     index.elevated = elevated;
     index.offline = true;
     if has_volume {
-        index.volume = Some(src.volume()?);
+        let v = src.volume()?;
+        guard(v.free <= v.total && root_ok(Path::new(&v.root)))?;
+        index.volume = Some(v);
     }
     index
-        .nodes
-        .try_reserve_exact(entries as usize - 1)
-        .map_err(no_memory)?;
+        .reserve(entries as usize - 1, units as usize)
+        .map_err(io::Error::other)?;
     index
         .problems
         .try_reserve_exact(problems as usize)
@@ -428,7 +476,7 @@ fn decode(file: impl Read, len: u64, cancel: &AtomicBool) -> io::Result<Index> {
         index.problem(node, src.text()?);
     }
     guard(src.0.read(&mut [0u8])? == 0)?;
-    Names::new(&index, cancel)?;
+    guard(validate_names(&index, cancel)? == units)?;
     check(cancel)?;
     index.finish();
     index.started = started;
@@ -460,13 +508,24 @@ fn verify(mut file: impl Read, mut len: u64, cancel: &AtomicBool) -> io::Result<
 pub fn load(path: &Path, cancel: &AtomicBool) -> io::Result<Index> {
     check(cancel)?;
     document_path(path)?;
+    let remote = FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN;
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.file_attributes() & remote != 0 {
+        return Err(invalid(
+            "Bitte eine lokal verfügbare, reguläre Bestandsdatei wählen",
+        ));
+    }
     let mut file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN)
+        .custom_flags(
+            FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT,
+        )
         .open(path)?;
     let meta = file.metadata()?;
-    guard(meta.is_file() && meta.len() >= 4 + 44 + 31)?;
+    guard(meta.is_file() && meta.file_attributes() & remote == 0 && meta.len() >= 4 + 48 + 31)?;
     let len = meta.len() - 4;
     if len > budget()? / 2 {
         return Err(io::Error::new(io::ErrorKind::OutOfMemory, MEMORY));

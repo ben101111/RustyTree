@@ -99,7 +99,36 @@ pub(super) fn parse(path: &Path) -> io::Result<Source> {
 
 pub(super) fn fixed(root: &[u16]) -> bool {
     // SAFETY: Nur nul-terminierte native Laufwerkswurzeln.
-    root.len() == 4 && root[3] == 0 && unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+    root.len() == 4
+        && root[3] == 0
+        && local_letter(root[0])
+        && unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+}
+
+fn local_device(target: &str) -> bool {
+    let target = target.to_ascii_lowercase();
+    [
+        r"\device\harddiskvolume",
+        r"\device\cdrom",
+        r"\device\floppy",
+        r"\device\ramdisk",
+    ]
+    .iter()
+    .any(|prefix| {
+        target
+            .strip_prefix(prefix)
+            .is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|c| c.is_ascii_digit()))
+    })
+}
+
+/// Ausschließlich die lokale DOS-Zuordnung lesen. Unbekannte Umleitungen
+/// erst bei expliziter Auswahl untersuchen, auch bei getrennten Netzlaufwerken.
+fn local_letter(c: u16) -> bool {
+    let name = [c, b':' as u16, 0];
+    let mut device = [0u16; 512];
+    // SAFETY: Nul-terminierter Name und lokaler, begrenzter Ausgabepuffer.
+    let len = unsafe { QueryDosDeviceW(name.as_ptr(), device.as_mut_ptr(), device.len() as u32) };
+    len != 0 && local_device(&terminated(&device))
 }
 
 fn remote(root: &[u16]) -> bool {
@@ -123,10 +152,9 @@ pub fn drives() -> Vec<Drive> {
         .filter(|i| mask & (1 << i) != 0)
         .map(|i| {
             let c = b'A' + i;
-            let root = [c as u16, b':' as u16, SEP, 0];
             Drive {
                 root: format!("{}:\\", c as char),
-                remote: remote(&root),
+                remote: !local_letter(u16::from(c)),
             }
         })
         .collect()
@@ -245,7 +273,10 @@ pub fn seek_penalty(path: &Path) -> Option<bool> {
         QueryType: PropertyStandardQuery,
         ..Default::default()
     };
-    let mut result = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+    // INTEGER-Puffer statt Rust-bool im Treiber-Ausgabefeld. Auch bei einer
+    // unerwarteten Antwort wird kein ungültiger bool-Wert konstruiert.
+    let mut result = [0u32; 3];
+    const _: () = assert!(size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() == size_of::<[u32; 3]>());
     let mut returned = 0;
     let size = size_of_val(&result) as u32;
     // SAFETY: Synchroner IOCTL, genau die beiden SDK-Strukturen und
@@ -262,5 +293,26 @@ pub fn seek_penalty(path: &Path) -> Option<bool> {
             null_mut(),
         )
     };
-    (ok != 0 && returned >= size && result.Size >= size).then_some(result.IncursSeekPenalty)
+    (ok != 0 && returned >= size && result[1] >= size).then_some(result[2] & 0xff != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn no_eager_checks_on_network_or_indirect_drives() {
+        assert!(local_device(r"\Device\HarddiskVolume12"));
+        assert!(local_device(r"\Device\CdRom0"));
+        for target in [
+            r"\Device\Mup\Host\Freigabe",
+            r"\Device\LanmanRedirector\X:",
+            r"\??\UNC\Host\Freigabe",
+            r"\??\C:\Verweis",
+            r"\Device\HarddiskVolume1\Unterordner",
+            r"\Device\UnbekannterTreiber",
+            "",
+        ] {
+            assert!(!local_device(target));
+        }
+    }
 }

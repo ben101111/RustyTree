@@ -1,128 +1,476 @@
 use super::*;
-impl App{
-    pub fn open(&mut self,row:Option<usize>){
-        if self.home{
-            let path=if let Some(row)=row && let Some(d)=self.disks.get(row){
+impl App {
+    pub fn go(&mut self, focus: u32, mode: Mode) {
+        if self.scanning || self.home {
+            return;
+        }
+        self.error.clear();
+        let sort = if mode == Mode::Changes {
+            Column::Delta
+        } else if mode == Mode::Problems {
+            Column::Path
+        } else {
+            Column::Value
+        };
+        let desc = mode != Mode::Problems;
+        self.navigate(
+            View {
+                focus,
+                mode,
+                metric: self.view.metric,
+                sort,
+                desc,
+                ..Default::default()
+            },
+            true,
+        );
+    }
+    pub fn reveal(&mut self, id: u32) {
+        let Some(index) = self.index.as_deref() else {
+            return;
+        };
+        self.back.push(self.state());
+        self.forward.clear();
+        self.navigate(
+            View {
+                focus: index.node(id).parent,
+                metric: self.view.metric,
+                selected: vec![id],
+                ..View::default()
+            },
+            false,
+        );
+    }
+    pub fn open(&mut self, row: Option<usize>) {
+        if self.home {
+            let path = if let Some(row) = row
+                && let Some(d) = self.disks.get(row)
+            {
                 PathBuf::from(&d.root)
-            }else{PathBuf::from(value(self.ctl(PATH)))};
-            self.begin(path,None);
-            return
+            } else {
+                PathBuf::from(value(self.ctl(PATH)))
+            };
+            self.begin(path, None);
+            return;
         }
-        let Some(index)=self.index.as_deref()else{return};
-        if self.scanning{return}
-        let Some(&row)=row.or_else(||self.selection().first().copied()).and_then(|i|self.result.rows.get(i))else{return};
-        let n=index.node(row.key);
-        if n.skipped(){self.error=format!("{} · nicht verfolgt",index.kind(row.key));self.status();return}
-        let mut dest=View{metric:self.view.metric,..View::default()};
-        if n.is_dir(){dest.focus=row.key}
-        else if self.view.mode!=Mode::Tree{
-            dest.focus=n.parent;
-            self.back.push(self.state());
-            self.forward.clear();
-            dest.selected.push(row.key);
-            self.navigate(dest,false);
-            return
-        }else{
-            message(self.window,&format!("{}\n\nGröße  {}\nBelegt  {}\nEindeutig  {}\nDatenströme  {}\nÄnderung (UTC)  {}",
-                index.path(row.key).display(),bytes(n.logical,true),bytes(n.allocated,true),bytes(n.unique,true),bytes(n.ads,true),date(n.modified)));
-            return
+        let Some(index) = self.index.as_deref() else {
+            return;
+        };
+        if self.scanning {
+            return;
         }
-        self.navigate(dest,true);
-    }
-    pub fn toggle(&mut self,id:u32){
-        if self.index.as_ref().is_none_or(|i|i.node(id).first==NONE){return}
-        let mut s=self.state();
-        if !s.expanded.remove(&id){s.expanded.insert(id);}
-        self.navigate(s,false);
-    }
-    pub fn act(&mut self,cmd:usize){
-        match cmd{
-            BROWSE=>{
-                if let Some(p)=browse(self.window){self.begin(p,None);}
+        let Some(&row) = row
+            .or_else(|| self.selection().first().copied())
+            .and_then(|i| self.result.rows.get(i))
+        else {
+            return;
+        };
+        let key = row.key;
+        match &self.view.mode {
+            Mode::Age | Mode::Types => {
+                let g = &self.result.groups[key as usize];
+                self.go(
+                    self.view.focus,
+                    Mode::Members(g.title.clone(), self.view.mode == Mode::Age),
+                );
             }
-            GO=>self.begin(PathBuf::from(value(self.ctl(PATH))),None),
-            HOME=>{
+            Mode::Problems => self.file_info(index.problems[key as usize].node),
+            Mode::Changes => {
+                let ch = self.result.changes[key as usize];
+                if let Some(id) = ch.now {
+                    self.reveal(id)
+                } else if let Some(id) = ch.before
+                    && let Some(old) = self.comparison.as_ref()
+                {
+                    message(
+                        self.window,
+                        &format!(
+                            "{}\n{}\nFrüher   {}",
+                            old.path(id).display(),
+                            ch.kind.label(),
+                            bytes(old.node(id).value(self.view.metric), true)
+                        ),
+                    );
+                }
+            }
+            _ => {
+                let n = index.node(key);
+                if n.skipped() {
+                    self.file_info(key)
+                } else if n.is_dir() {
+                    self.go(
+                        key,
+                        if self.view.mode == Mode::Map {
+                            Mode::Map
+                        } else {
+                            Mode::Tree
+                        },
+                    )
+                } else if matches!(self.view.mode, Mode::Tree | Mode::Map) {
+                    self.file_info(key)
+                } else {
+                    self.reveal(key)
+                }
+            }
+        }
+    }
+    pub fn toggle(&mut self, id: u32) {
+        if self.index.as_ref().is_none_or(|i| i.node(id).first == NONE) {
+            return;
+        }
+        let mut s = self.state();
+        if !s.expanded.remove(&id) {
+            s.expanded.insert(id);
+        }
+        self.navigate(s, false);
+    }
+    fn find(&mut self) {
+        if self.scanning || self.home {
+            return;
+        }
+        self.finding = true;
+        self.layout();
+        focus(self.ctl(FILTER));
+        send(self.ctl(FILTER), EM_SETSEL, 0, -1);
+    }
+    fn search(&mut self) {
+        let text = value(self.ctl(FILTER)).to_string_lossy().trim().to_string();
+        let mode = if self.view.mode == Mode::Problems {
+            Mode::Problems
+        } else {
+            Mode::Search
+        };
+        if mode == Mode::Search && text.is_empty() {
+            self.act(RESET);
+            return;
+        }
+        self.error.clear();
+        self.navigate(
+            View {
+                focus: self.view.focus,
+                mode,
+                metric: self.view.metric,
+                filter: text,
+                ..View::default()
+            },
+            true,
+        );
+    }
+    pub fn act(&mut self, cmd: usize) {
+        match cmd {
+            BROWSE => self.folder_dialog(),
+            GO if !self.index.as_ref().is_some_and(|i| i.offline) || self.home || self.editing => {
+                self.begin(PathBuf::from(value(self.ctl(PATH))), None)
+            }
+            HOME => {
                 self.cancel_previous();
-                self.home=true;self.index=None;self.error.clear();self.scanning=false;
-                self.view=View::default();self.result=ResultSet::default();
-                self.clear();self.set_count();self.layout();self.status();focus(self.ctl(PATH));
+                self.home = true;
+                self.index = None;
+                self.error.clear();
+                self.scanning = false;
+                self.comparison = None;
+                self.finding = false;
+                self.editing = false;
+                self.view = View::default();
+                self.result = ResultSet::default();
+                self.clear();
+                self.set_count();
+                self.layout();
+                self.status();
+                focus(self.ctl(PATH));
             }
-            STOP if self.scanning=>{
+            STOP if self.scanning => {
                 self.task.cancel();
-                let c=self.task.clone();
-                thread::spawn(move||c.interrupt_io());
+                let c = self.task.clone();
+                thread::spawn(move || c.interrupt_io());
                 self.status();
             }
-            PAUSE if self.scanning=>{
-                self.paused=!self.paused;
-                self.task.pause(self.paused);caption(self.ctl(PAUSE),if self.paused{"Fortsetzen"}else{"Pause"});self.status();
+            STOP if !self.busy.is_empty() => {
+                self.cancel_previous();
+                self.error = "Vorgang abgebrochen".into();
+                self.status();
             }
-            MENU=>{
-                let items=[(HOME,"Laufwerke"),(BROWSE,"Ordner wählen …\tStrg+O"),(0,""),(EXACT,if self.exact{"IEC-Einheiten"}else{"Exakte Bytes"})];
-                let id=popup(self.window,&items,anchor(self.ctl(MENU)));
-                if id!=0{self.act(id);}
+            PAUSE if self.scanning && !self.task.cancelled() => {
+                self.paused = !self.paused;
+                self.task.pause(self.paused);
+                caption(
+                    self.ctl(PAUSE),
+                    if self.paused { "Fortsetzen" } else { "Pause" },
+                );
+                self.status();
             }
-            EXACT=>{self.exact=!self.exact;invalidate(self.list());self.status();}
-            METRIC if !self.scanning=>{
-                let choice=popup(self.window,&[(1,"Größe"),(2,"Belegt"),(3,"Eindeutig belegt")],anchor(self.ctl(METRIC)));
-                if choice!=0{
-                    let mut v=self.state();v.metric=match choice{1=>Metric::Logical,2=>Metric::Allocated,_=>Metric::Unique};
-                    self.navigate(v,false);
+            MENU => self.main_menu(),
+            TAB_EXTRA => {
+                let items = [
+                    (TREE, "Ordner"),
+                    (LARGEST, "Größte Dateien"),
+                    (TYPES, "Dateitypen"),
+                    (AGE, "Alter"),
+                    (MAP, "Speicherkarte"),
+                    (FOLLOW, "Größtem Zweig folgen"),
+                ];
+                let id = popup(self.window, &items, anchor(self.ctl(MENU)));
+                if id != 0 {
+                    self.act(id)
                 }
             }
-            REFRESH if !self.home=>{
-                let p=self.index.as_ref().map(|i|i.root.clone()).unwrap_or_else(||PathBuf::from(value(self.ctl(PATH))));
-                self.begin(p,None);
+            EXACT => {
+                self.exact = !self.exact;
+                self.layout();
+                invalidate(self.list());
+                self.status();
             }
-            BACK|FORWARD if !self.scanning=>{
-                if let Some(target)=if cmd==BACK{self.back.pop()}else{self.forward.pop()}{
-                    let state=self.state();
-                    if cmd==BACK{self.forward.push(state)}else{self.back.push(state)}
-                    self.navigate(target,false)
+            METRIC if !self.scanning => {
+                let choice = popup(
+                    self.window,
+                    &[(1, "Größe"), (2, "Belegt"), (3, "Eindeutig belegt")],
+                    anchor(self.ctl(METRIC)),
+                );
+                if choice != 0 {
+                    self.set_metric(choice);
                 }
             }
-            TREE|LARGEST|UP if !self.home && !self.scanning=>{
-                let Some(i)=self.index.as_ref()else{return};
-                let focus=if cmd==UP{i.node(self.view.focus).parent}else{self.view.focus};
-                let mode=if cmd==LARGEST{Mode::Largest}else{Mode::Tree};
-                self.navigate(View{focus,mode,metric:self.view.metric,..View::default()},true);
+            REFRESH if !self.home && self.index.as_ref().is_none_or(|i| !i.offline) => {
+                let p = self
+                    .index
+                    .as_ref()
+                    .map(|i| i.root.clone())
+                    .or_else(|| self.cli.clone());
+                if let Some(path) = p {
+                    self.begin(path, None)
+                }
             }
-            STATUS if !self.error.is_empty()=>message(self.window,&self.error),
-            _=>{}
+            SUBSCAN | RECHECK if !self.scanning => {
+                if let Some(i) = self.index.as_ref()
+                    && !i.offline
+                {
+                    let mut id = if cmd == SUBSCAN {
+                        self.view.focus
+                    } else {
+                        self.file_keys().first().copied().unwrap_or(self.view.focus)
+                    };
+                    if !i.node(id).is_dir()
+                        || i.node(id).skipped()
+                        || self.view.mode == Mode::Problems
+                    {
+                        id = i.node(id).parent
+                    }
+                    self.begin(i.path(id), Some(id));
+                }
+            }
+            BACK | FORWARD if !self.scanning => {
+                if let Some(target) = if cmd == BACK {
+                    self.back.pop()
+                } else {
+                    self.forward.pop()
+                } {
+                    let state = self.state();
+                    if cmd == BACK {
+                        self.forward.push(state)
+                    } else {
+                        self.back.push(state)
+                    }
+                    self.error.clear();
+                    self.navigate(target, false)
+                }
+            }
+            TREE | LARGEST | UP | TYPES | AGE | MAP | ISSUES | LINKS
+                if !self.home && !self.scanning =>
+            {
+                let Some(i) = self.index.as_ref() else { return };
+                let focus = if cmd == UP {
+                    i.node(self.view.focus).parent
+                } else if cmd == ISSUES {
+                    0
+                } else {
+                    self.view.focus
+                };
+                let mode = match cmd {
+                    LARGEST => Mode::Largest,
+                    TYPES => Mode::Types,
+                    AGE => Mode::Age,
+                    ISSUES => Mode::Problems,
+                    MAP => Mode::Map,
+                    UP if self.view.mode == Mode::Map => Mode::Map,
+                    LINKS => {
+                        let Some(id) = self.file_keys().first().copied() else {
+                            return;
+                        };
+                        Mode::Links(i.node(id).owner)
+                    }
+                    _ => Mode::Tree,
+                };
+                self.go(focus, mode);
+            }
+            UPDATES | TODAY if self.view.mode == Mode::Changes => {
+                let mut v = self.state();
+                v.sort = if cmd == UPDATES {
+                    Column::Delta
+                } else {
+                    Column::Value
+                };
+                v.desc = true;
+                v.top = 0;
+                v.selected.clear();
+                self.navigate(v, false);
+            }
+            FOLLOW if !self.scanning => {
+                let Some(i) = self.index.clone() else { return };
+                self.cancel_previous();
+                let seq = self.seq;
+                let out = self.sender.clone();
+                let dir = self.view.focus;
+                let metric = self.view.metric;
+                thread::spawn(move || {
+                    out.send(Event::Route(seq, tiefgang::lens::follow(&i, dir, metric)))
+                });
+            }
+            PATH_LIST => self.path_menu(),
+            PATH_EDIT => {
+                self.editing = true;
+                if self.index.as_ref().is_some_and(|i| i.offline) {
+                    caption(self.ctl(PATH), "");
+                }
+                self.layout();
+                focus(self.ctl(PATH));
+                send(self.ctl(PATH), EM_SETSEL, 0, -1);
+            }
+            LENS | CRUMB | MAP_AREA => self.activate_panel(cmd),
+            LENS_MODE => {
+                self.panel.lens = (self.panel.lens + 1) % 3;
+                self.layout();
+            }
+            FIND => self.find(),
+            SEARCH => self.search(),
+            RESET => {
+                caption(self.ctl(FILTER), "");
+                self.finding = false;
+                self.go(self.view.focus, Mode::Tree);
+            }
+            FILE_INFO => {
+                if let Some(&key) = self.file_keys().first() {
+                    self.file_info(key)
+                }
+            }
+            SHOW_TREE => {
+                if let Some(&key) = self.file_keys().first() {
+                    self.reveal(key)
+                }
+            }
+            STATUS if !self.error.is_empty() => message(self.window, &self.error),
+            STATUS if self.home => self.folder_dialog(),
+            STATUS if self.scanning => self.act(PAUSE),
+            STATUS | DETAILS | CAPTION => self.details(),
+            EXPLORE | PROPS | COPY => self.send_shell(cmd),
+            LOAD | SAVE | COMPARE => self.save_or_load(cmd),
+            EXPORT if !self.scanning => self.export(),
+            SELECT => self.selection_info(),
+            HELP => message(self.window, HELP_TEXT),
+            FILTER_HELP => message(self.window, FILTER_TEXT),
+            STYLE => self.style_menu(),
+            COLUMNS => self.columns_menu(),
+            _ => {}
         }
     }
-    pub fn key(&mut self,msg:&MSG)->bool{
-        let key=msg.wParam as u16;
-        let ctrl=key_down(VK_CONTROL);
-        let alt=key_down(VK_MENU);
-        let w=msg.hwnd;
-        let cmd=match key{
-            VK_O if ctrl=>BROWSE,
-            VK_L if ctrl=>{focus(self.ctl(PATH));send(self.ctl(PATH),EM_SETSEL,0,-1);return true}
-            VK_LEFT if alt=>BACK,VK_RIGHT if alt=>FORWARD,VK_UP if alt=>UP,
-            VK_F5=>REFRESH,
-            VK_ESCAPE if self.scanning=>STOP,
-            VK_RETURN if w==self.ctl(PATH)=>GO,
-            VK_RETURN if w==self.list()=>{self.open(self.selection().first().copied());return true}
-            VK_RETURN=>{send(w,BM_CLICK,0,0);return true}
-            VK_TAB=>{
+    pub fn set_metric(&mut self, choice: usize) {
+        let mut v = self.state();
+        v.metric = match choice {
+            1 => Metric::Logical,
+            2 => Metric::Allocated,
+            _ => Metric::Unique,
+        };
+        self.navigate(v, false);
+    }
+    pub fn key(&mut self, msg: &MSG) -> bool {
+        let key = msg.wParam as u16;
+        let ctrl = key_down(VK_CONTROL);
+        let alt = key_down(VK_MENU);
+        let w = msg.hwnd;
+        let edit = w == self.ctl(PATH) || w == self.ctl(FILTER);
+        // SAFETY: Control ID query on a window belonging to the current thread.
+        let id = unsafe { GetDlgCtrlID(w) } as usize;
+        let cmd = match key {
+            VK_O if ctrl => BROWSE,
+            VK_L if ctrl => PATH_EDIT,
+            VK_F if ctrl => FIND,
+            VK_S if ctrl => SAVE,
+            VK_C if ctrl && !edit => COPY,
+            VK_E if ctrl => EXPLORE,
+            VK_P if ctrl => SELECT,
+            VK_LEFT if alt => BACK,
+            VK_RIGHT if alt => FORWARD,
+            VK_UP if alt => UP,
+            VK_F5 if key_down(VK_SHIFT) => RECHECK,
+            VK_F5 => REFRESH,
+            VK_F10 if key_down(VK_SHIFT) => {
+                self.context(POINT { x: -1, y: -1 });
+                return true;
+            }
+            VK_F10 => MENU,
+            VK_F6 if !self.home && !self.scanning => {
+                if self.panel.lens == 2 {
+                    self.panel.lens = 0;
+                    self.layout();
+                }
+                focus(self.ctl(LENS));
+                self.step_panel(LENS, 1);
+                return true;
+            }
+            VK_ESCAPE if self.scanning || !self.busy.is_empty() => STOP,
+            VK_ESCAPE if self.editing => {
+                self.editing = false;
+                self.layout();
+                focus(self.list());
+                return true;
+            }
+            VK_ESCAPE if self.finding => RESET,
+            VK_ESCAPE => {
+                focus(self.list());
+                self.status();
+                return true;
+            }
+            VK_RETURN if alt => PROPS,
+            VK_RETURN if w == self.ctl(PATH) => GO,
+            VK_RETURN if w == self.ctl(FILTER) => SEARCH,
+            VK_RETURN if w == self.list() => {
+                self.open(self.selection().first().copied());
+                return true;
+            }
+            VK_RETURN if (1..MAX_CONTROL).contains(&id) => id,
+            VK_TAB => {
                 // SAFETY: Walk tab stops only among the children of our window.
-                let next=unsafe{GetNextDlgTabItem(self.window,w,key_down(VK_SHIFT) as i32)};
-                if !next.is_null(){focus(next);}
-                return true
+                let next = unsafe { GetNextDlgTabItem(self.window, w, key_down(VK_SHIFT) as i32) };
+                if !next.is_null() {
+                    focus(next);
+                }
+                return true;
             }
-            VK_A if ctrl && w==self.list() && !self.home=>{
-                self.select(usize::MAX,false);return true
+            VK_A if ctrl && w == self.list() && !self.home => {
+                self.select(usize::MAX, false);
+                return true;
             }
-            VK_LEFT|VK_RIGHT if w==self.list() && self.view.mode==Mode::Tree=>{
-                if let Some(&id)=self.selected_keys().first() && self.view.expanded.contains(&id)==(key==VK_LEFT){
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if matches!(id, LENS | CRUMB | MAP_AREA) => {
+                self.step_panel(
+                    id,
+                    if matches!(key, VK_LEFT | VK_UP) {
+                        -1
+                    } else {
+                        1
+                    },
+                );
+                return true;
+            }
+            VK_LEFT | VK_RIGHT if w == self.list() && self.view.mode == Mode::Tree => {
+                if let Some(&id) = self.selected_keys().first()
+                    && self.view.expanded.contains(&id) == (key == VK_LEFT)
+                {
                     self.toggle(id);
                 }
-                return true
+                return true;
             }
-            _=>return false
+            _ => return false,
         };
-        post(self.window,WM_COMMAND,cmd,0);
+        post(self.window, WM_COMMAND, cmd, 0);
         true
     }
 }

@@ -8,6 +8,8 @@
   .\tools\Benchmark.ps1 -Erzeugen 1 -Ziel gruppe -Durchlaeufe 3
 .EXAMPLE
   .\tools\Benchmark.ps1 -Ziel alles -Durchlaeufe 3 -Ausgabe .\qa\ref\Messung.csv
+.EXAMPLE
+  .\tools\Benchmark.ps1 -Ziel alles -Durchlaeufe 3 -Abfragen
 #>
 [CmdletBinding()]
 param(
@@ -17,6 +19,7 @@ param(
     [ValidateRange(1,100)][int]$Durchlaeufe = 3,
     [string]$Ausgabe,
     [switch]$Parallelitaet,
+    [switch]$Abfragen,
     [switch]$OhneBuild
 )
 
@@ -44,6 +47,20 @@ try {
     if ($Erzeugen) {
         & $exe bestand $Erzeugen
         if ($LASTEXITCODE -ne 0) { throw 'Neuer Lastbestand konnte nicht angelegt werden' }
+    }
+
+    $options = @{}
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $options.NoTypeInformation = $true }
+    if ($Abfragen) {
+        $raw = & $exe abfragen $Ziel $Durchlaeufe
+        if ($LASTEXITCODE -ne 0) { throw 'Abfragemessung fehlgeschlagen' }
+        $results = $raw | ConvertFrom-Csv -Delimiter ';'
+        if ($results.Count -ne 9 * $Durchlaeufe) { throw 'Unvollstaendige Abfragemessung' }
+        if ($Ausgabe) {
+            $results | Export-Csv -LiteralPath $Ausgabe -Delimiter ';' -Encoding UTF8 -NoClobber @options
+        }
+        $results
+        return
     }
 
     $rows = [Collections.Generic.List[object]]::new()
@@ -88,8 +105,6 @@ try {
         }
     }
     if ($Ausgabe) {
-        $options = @{}
-        if ($PSVersionTable.PSVersion.Major -lt 6) { $options.NoTypeInformation = $true }
         $rows | Export-Csv -LiteralPath $Ausgabe -Delimiter ';' -Encoding UTF8 -NoClobber @options
     }
     $rows

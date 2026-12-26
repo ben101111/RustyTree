@@ -245,7 +245,7 @@ pub fn scan(
     let remote = index.volume.as_ref().is_none_or(|v| v.remote);
     let workers = if c.workers > 0 {
         c.workers
-    } else if remote || fs::seek_penalty(path)==Some(true) {
+    } else if remote || fs::seek_penalty(path) == Some(true) {
         1
     } else {
         4

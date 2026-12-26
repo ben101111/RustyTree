@@ -14,6 +14,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tiefgang::archive::{ChangeKind, Format, Scope, compare, export, load, save};
+use tiefgang::lens::{Target, follow, levels};
 use tiefgang::model::{Index, Metric};
 use tiefgang::query::{Column, Mode, View, query};
 use tiefgang::scan::{Control, refresh, scan};
@@ -174,6 +175,31 @@ fn ntfs_manifest_including_sparse_compression_streams_wide_deep_and_junctions() 
         assert_eq!(n.links, exact.links);
     }
     assert!(longest > 512);
+    for metric in [Metric::Logical, Metric::Allocated, Metric::Unique] {
+        let map = query(
+            &special,
+            &View {
+                mode: Mode::Map,
+                metric,
+                ..View::default()
+            },
+            &c,
+        )
+        .unwrap();
+        let all = special.node(0).value(metric);
+        assert_eq!(map.total, all);
+        assert_eq!(map.tiles.iter().map(|t| t.segment.value).sum::<u64>(), all);
+        assert_eq!(
+            map.tiles
+                .iter()
+                .any(|t| t.segment.target == Target::Streams),
+            metric != Metric::Logical
+        );
+        for tile in &map.tiles {
+            let expected = tile.segment.value as f64 / all as f64;
+            assert!((tile.w * tile.h - expected).abs() < 1e-10);
+        }
+    }
 
     let lens = stable(&root.join(fixtures::LENS));
     for metric in [Metric::Logical, Metric::Allocated, Metric::Unique] {
@@ -182,6 +208,50 @@ fn ntfs_manifest_including_sparse_compression_streams_wide_deep_and_junctions() 
         let ben = lens.node(id(&lens, r"Benutzer\Ben")).value(metric);
         assert_eq!(ben * 2, users);
         assert_eq!(ben * 10, all * 3);
+        let focus = id(&lens, r"Benutzer\Ben");
+        let rows = levels(&lens, focus, metric);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2].total, ben);
+        let selected = rows[1]
+            .segments
+            .iter()
+            .find(|s| s.target == Target::Item(focus))
+            .unwrap();
+        assert_eq!(selected.value * 2, rows[1].total);
+        assert_eq!(rows[2].total * 10, rows[0].total * 3);
+        for row in &rows {
+            assert_eq!(row.segments.iter().map(|s| s.value).sum::<u64>(), row.total);
+        }
+        let small = rows[0]
+            .segments
+            .iter()
+            .find_map(|s| match &s.target {
+                Target::More(ids) => Some((ids, s.value)),
+                _ => None,
+            })
+            .expect("Sammelgruppe für kleine Zweige");
+        let detail = query(
+            &lens,
+            &View {
+                mode: Mode::More(small.0.clone()),
+                metric,
+                ..View::default()
+            },
+            &c,
+        )
+        .unwrap();
+        assert_eq!(detail.total, small.1);
+        assert!(
+            detail
+                .rows
+                .iter()
+                .any(|r| r.key == id(&lens, "Zwischenspeicher"))
+        );
+        let route = follow(&lens, 0, metric);
+        assert_eq!(
+            route.last(),
+            Some(&id(&lens, r"Benutzer\Ben\Projekte\Nordkai"))
+        );
     }
     assert_eq!(lens.node(0).logical, 400 * GIB);
     let project = id(&lens, r"Benutzer\Ben\Projekte");
@@ -213,6 +283,123 @@ fn ntfs_manifest_including_sparse_compression_streams_wide_deep_and_junctions() 
                 .iter()
                 .any(|p| p.node == n && !p.message.is_empty())
         );
+    }
+}
+
+#[test]
+fn offline_filters_grouping_and_drilldown_match_fixture() {
+    let scratch = Scratch::new();
+    let root = scratch.0.join("Archiv");
+    let nested = root.join("Reihe A");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&nested).unwrap();
+    let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_577_836_800);
+    for (name, size, offset) in [
+        ("Probe-01.csv", 4096, 0),
+        ("Probe-02.CSV", 8192, 1),
+        ("Probe-03.csv", 16_384, 2),
+        ("Probe-04.csv", 8192, 86_400),
+        ("Probe-05.csv", 8192, 86_399),
+        ("Probe-06.Äü", 8192, 0),
+        ("Probe-07.äÜ", 8192, 0),
+        ("README", 32, 4),
+    ] {
+        let f = File::create_new(nested.join(name)).unwrap();
+        f.set_len(size).unwrap();
+        f.set_modified(date + std::time::Duration::from_secs(offset))
+            .unwrap();
+    }
+    File::create_new(root.join("Probe-00.csv"))
+        .unwrap()
+        .set_len(8192)
+        .unwrap();
+    let original = stable(&root);
+    let snapshot = scratch.0.join("Test.tg");
+    let cancel = AtomicBool::new(false);
+    save(&snapshot, &original, &cancel).unwrap();
+    // Nach dem Speichern ist der ursprüngliche Ordner nicht mehr erreichbar.
+    let moved = scratch.0.join("Offline");
+    assert_eq!(root.parent(), Some(scratch.0.as_path()));
+    assert_eq!(moved.parent(), Some(scratch.0.as_path()));
+    fs::rename(&root, &moved).unwrap();
+    let idx = load(&snapshot, &cancel).unwrap();
+    let mut v = View {
+        mode: Mode::Search,
+        metric: Metric::Logical,
+        ..View::default()
+    };
+    v.filter =
+        r#"probe-0?.* pfad:"Reihe A" typ:csv min:8KiB max:8KiB von:01.01.2020 bis:2020-01-01"#
+            .into();
+    let filtered = query(&idx, &v, &cancel).unwrap();
+    assert_eq!(filtered.total, 16384);
+    let names: Vec<_> = filtered.rows.iter().map(|r| idx.title(r.key)).collect();
+    assert_eq!(names, ["Probe-02.CSV", "Probe-05.csv"]);
+    v.filter = "typ:ohne".into();
+    let plain = query(&idx, &v, &cancel).unwrap();
+    assert_eq!(plain.total, 32);
+    assert_eq!(idx.title(plain.rows[0].key), "README");
+    v.filter = r#"pfad:"Archiv\Reihe A""#.into();
+    let union = query(&idx, &v, &cancel).unwrap();
+    assert_eq!(union.rows.len(), 9);
+    assert_eq!(union.total, idx.node(id(&idx, "Reihe A")).logical);
+    v.filter.clear();
+    v.mode = Mode::Largest;
+    for desc in [false, true] {
+        v.desc = desc;
+        for column in [Column::Type, Column::Path] {
+            v.sort = column;
+            let result = query(&idx, &v, &cancel).unwrap();
+            let mut expected = idx
+                .descendants(0)
+                .filter(|&key| !idx.node(key).is_dir())
+                .collect::<Vec<_>>();
+            let suffix = |key| {
+                idx.path(key)
+                    .extension()
+                    .map(|s| s.to_string_lossy().to_lowercase())
+                    .unwrap_or_default()
+            };
+            expected.sort_by(|&a, &b| {
+                let primary = if column == Column::Path {
+                    idx.path(a).cmp(&idx.path(b))
+                } else {
+                    suffix(a).cmp(&suffix(b))
+                };
+                (if desc { primary.reverse() } else { primary })
+                    .then_with(|| idx.name(a).cmp(idx.name(b)))
+            });
+            assert_eq!(
+                result.rows.iter().map(|r| r.key).collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+    v.sort = Column::Value;
+    v.mode = Mode::Types;
+    let groups = query(&idx, &v, &cancel).unwrap();
+    assert_eq!(groups.groups.len(), 3);
+    assert_eq!(groups.total, idx.node(0).logical);
+    let csv = groups
+        .groups
+        .iter()
+        .find(|row| row.title == ".csv")
+        .unwrap();
+    assert_eq!(csv.count, 6);
+    assert_eq!(csv.bytes, 53_248);
+    v.mode = Mode::Members(csv.title.clone(), false);
+    let members = query(&idx, &v, &cancel).unwrap();
+    assert_eq!(members.rows.len(), 6);
+    assert_eq!(members.total, csv.bytes);
+    v.mode = Mode::Age;
+    let groups = query(&idx, &v, &cancel).unwrap();
+    assert_eq!(groups.groups.iter().map(|g| g.count).sum::<u32>(), 9);
+    assert_eq!(groups.total, idx.node(0).logical);
+    for group in groups.groups {
+        v.mode = Mode::Members(group.title, true);
+        let members = query(&idx, &v, &cancel).unwrap();
+        assert_eq!(members.rows.len(), group.count as usize);
+        assert_eq!(members.total, group.bytes);
     }
 }
 

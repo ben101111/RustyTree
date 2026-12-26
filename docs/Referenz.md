@@ -43,6 +43,20 @@ Der gewöhnliche Test für 100 × 10 MiB gegenüber 1 × 700 MiB sowie das 400-G
 
 Weitere Tests unter `tests/acceptance.rs` erzeugen ihre Daten unabhängig. Sie entfernen und ergänzen einen Hardlink, ergänzen einen ADS über dessen zweiten Namen, tauschen einen Unterordner zwischen Auflistung und Betreten aus und verweigern die Verzeichnisauflistung durch einen konkurrierenden Handle ohne Freigabe. Letzteres ist ein echter Windows-Freigabefehler 32, kein ACL-Test. Die Vergleichsprobe lädt den älteren Stand aus einer Bestandsdatei. Eine Datei wächst von 100 auf 350 MiB, die andere schrumpft von 50 auf 10 MiB. Erwartet werden +262.144.000, −41.943.040 und netto +220.200.960 logische Bytes. Weitere Fälle decken Anonymisierung, Schutz vor CSV-Formeln, nicht gepaarte UTF-16-Surrogate, Pause, Fortsetzen und Abbruch bei unabhängigem Neustart ab.
 
+Für die Auswahlprüfung legt der Test 96 Identitäten mit 240 sichtbaren und 20 weiteren Namen außerhalb der Scanwurzel an. Die vorab festgelegten Namenslisten und die am Handle ermittelten Belegungen liefern für 256 verschiedene Mengen verschachtelter Ordner und Einzeldateien die Erwartung. Bei jeder davon werden beide Auswahlreihenfolgen sowie Pfadbelegung, doppelte Belegung, verbleibende Links und mögliche Freigabe geprüft.
+
+## Native Windows UI Automation
+
+```powershell
+.\tools\UIA.ps1 -Exe .\target\release\tiefgang.exe
+```
+
+Diese Prüfung braucht eine interaktive Windows-Sitzung, die MSVC-x64-Buildtools und das Windows SDK. Das Skript kompiliert `tools/UIA.cpp` mit Warnstufe 4 und Warnungen als Fehler. Der separate Prüfprozess startet eine Kopie der angegebenen EXE in einem frischen lokalen Testordner und beobachtet ausschließlich diese eigene Instanz. Im gezeigten Ordner liegen vier künstliche Dateien in zwei Unterordnern.
+
+Der Client verwendet Microsofts [native UI Automation für Standardsteuerelemente](https://learn.microsoft.com/windows/win32/winauto/uiauto-controlsupport) über CUIAutomation8 in einem [COM-Multithreaded-Apartment](https://learn.microsoft.com/windows/win32/winauto/uiauto-threading). Die Prüfung liest die Schaltflächenrolle und beide Ordnernamen aus der virtuellen Liste. Ein asynchroner Klick öffnet das Metrikmenü. Der Client wählt den Eintrag „Größe“ und ruft „Größte Dateien“ über InvokePattern auf. Erwartet werden vier Dateien, an erster Position die 15 KiB große Hauptdatei mit Speicherort „Entwurf“. Der Client wechselt die Auswahl mit SelectionItemPattern von der zweiten auf die erste Zeile, kontrolliert den Auswahlstatus und prüft das normale Prozessende. Der Prüfaufbau benötigt Platz für die Spalte „Speicherort“.
+
+Die drei aufeinanderfolgenden Prüfungen der ersten lauffähigen Ansicht erkannten jeweils den Button-Typ 50000, die Liste 50008, beide Ordner, vier Spaltenüberschriften, 16 Textzellen und ein 4 × 4-Raster einschließlich Größe und Speicherort. Bei einer Gegenprobe in PowerShell Core über UIAutomationClient meldete der verwaltete Client in dieser Umgebung lediglich generische Bereiche. Die native Prüfung bestätigt den Zugriff über die Windows-COM-Schnittstelle. Sie ersetzt keinen Hörtest mit einer konkreten Sprachausgabe.
+
 ## Lastbestand
 
 Ein Los enthält 1.000 Dateipfade mit je 16 UTF-16-Codeeinheiten im Dateinamen. 997 Dateien haben zyklisch 0, 23, 127, 1.024 oder 4.648 Bytes. Dazu kommen eine 16-MiB-Sparse-Datei und zwei Namen für eine 8.193-Byte-Datei mit einem benannten Strom von 1.540 Bytes. Je Los werden 17.952.330 logische Bytes und 999 Identitäten erwartet. Die Vollmessung mit 20 Gruppen à 50 Losen ergibt einschließlich 1.020 Verzeichnissen und ohne Scanwurzel 1.001.020 echte Einträge. Die unabhängige Messung ermittelte 999.000 Identitäten, 17.952.330.000 logische, 2.574.016.000 pfadbezogen belegte und 2.557.632.000 eindeutig belegte Bytes. In der Pfadbelegung stecken 8.192.000 Bytes für die benannten Ströme.
