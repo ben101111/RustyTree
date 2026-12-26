@@ -94,3 +94,169 @@ fn deep_tree_iterative() {
     assert!(i.contains(2, 4001));
     assert_eq!(i.selection(&[0, 10, 20, 30, 40, 50, 60]).releasable, 50);
 }
+#[test]
+fn simulated_pressure_preserves_real_observations() {
+    use tiefgang::scan::{Control, scan};
+    let root = std::env::temp_dir().join(format!(
+        "Tiefgang-Memory-{}-{}",
+        std::process::id(),
+        tiefgang::model::now()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    for i in 0..400 {
+        std::fs::File::create_new(root.join(format!("Messung-{i}.tmp")))
+            .unwrap()
+            .set_len(10)
+            .unwrap();
+    }
+    let test = scan(&root, &Control::with_index_budget(1024), |_| {});
+    for i in 0..400 {
+        std::fs::remove_file(root.join(format!("Messung-{i}.tmp"))).unwrap();
+    }
+    std::fs::remove_dir(&root).unwrap();
+    let result = test.unwrap();
+    let n = result.node(0);
+    assert!(result.cancelled && n.incomplete());
+    assert!(n.files > 0 && n.files < 400);
+    assert_eq!(n.logical, u64::from(n.files) * 10);
+    assert!(
+        result
+            .problems
+            .iter()
+            .any(|e| e.message.contains("Arbeitsspeicher"))
+    );
+}
+#[test]
+fn conflicting_link_metadata_preserves_selection_equation() {
+    for paths in [[("A", 4096), ("B", 8192)], [("B", 8192), ("A", 4096)]] {
+        let mut i = Index::new(r"C:\Messung".into());
+        for (name, size) in paths {
+            i.push(0, row(name, 1, size, 2)).unwrap();
+        }
+        let stable = i.push(0, row("Stabil", 2, 1234, 1)).unwrap();
+        i.finish();
+        for ids in [
+            vec![1],
+            vec![2],
+            vec![2, 1],
+            vec![1, 2],
+            vec![stable, 2, 1],
+            vec![0],
+        ] {
+            let s = i.selection(&ids);
+            assert!(s.partial);
+            assert_eq!(
+                s.releasable,
+                if ids.contains(&stable) || ids.contains(&0) {
+                    1234
+                } else {
+                    0
+                }
+            );
+            assert_eq!(s.duplicates + s.retained, 0);
+            assert_eq!(s.allocated, s.uncertain + s.releasable);
+        }
+    }
+}
+#[test]
+fn refresh_is_transactional_under_cancellation_and_pressure() {
+    use tiefgang::scan::{Control, refresh, scan};
+    let root = std::env::temp_dir().join(format!(
+        "Tiefgang-Zweig-{}-{}",
+        std::process::id(),
+        tiefgang::model::now()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let sub = root.join("Zweig.tfg");
+    std::fs::create_dir(&sub).unwrap();
+    let path = sub.join("Inhalt");
+    std::fs::File::create_new(&path)
+        .unwrap()
+        .set_len(10)
+        .unwrap();
+    for j in 0..50 {
+        std::fs::File::create_new(root.join(format!("P-{j}"))).unwrap();
+    }
+    let mut old = scan(&sub.join(".."), &Control::default(), |_| {}).unwrap();
+    assert_eq!(old.root, root);
+    let id = old.children(0).find(|&n| old.node(n).is_dir()).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(20)
+        .unwrap();
+    let control = Control::default();
+    let cancelled = refresh(&old, id, &control, |p| {
+        if p.merging {
+            control.cancel()
+        }
+    });
+    assert!(cancelled.unwrap_err().contains("abgebrochen"));
+    let exhausted = refresh(&old, id, &Control::with_index_budget(1024), |_| {});
+    assert!(exhausted.unwrap_err().contains("Arbeitsspeicher"));
+    assert_eq!(old.node(0).logical, 10);
+    let updated = refresh(&old, id, &Control::default(), |_| {}).unwrap();
+    assert_eq!(updated.node(0).logical, 20);
+    old.nodes[0].identity.id[0] ^= 1;
+    let changed = refresh(&old, id, &Control::default(), |_| {});
+    assert!(changed.unwrap_err().contains("Scanwurzel"));
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(sub).unwrap();
+    for j in 0..50 {
+        std::fs::remove_file(root.join(format!("P-{j}"))).unwrap();
+    }
+    std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn extension_keyword_and_query_overflow_are_unambiguous() {
+    use std::sync::atomic::AtomicBool;
+    use tiefgang::{
+        filter::Filter,
+        query::{Mode, View, query},
+    };
+    let mut i = Index::new(r"C:\Messung".into());
+    let dir = i.push(0, dir("Groß")).unwrap();
+    let empty = i.push(dir, row("ohne", 4, 1, 1)).unwrap();
+    let ext = i.push(dir, row("Text.ohne", 3, 1, 1)).unwrap();
+    i.push(dir, row("Kapazität.ohne", 5, u64::MAX, 1)).unwrap();
+    i.finish();
+    let none = Filter::parse("typ:ohne").unwrap();
+    let literal = Filter::parse("typ:.ohne").unwrap();
+    assert!(none.matches(&i, empty, Metric::Logical));
+    assert!(!none.matches(&i, ext, Metric::Logical));
+    assert!(!literal.matches(&i, empty, Metric::Logical));
+    assert!(literal.matches(&i, ext, Metric::Logical));
+    for term in [
+        "typ:",
+        "typ:.",
+        "typ:jpg,",
+        "min:2GiB max:4KiB",
+        "von:2026-02-29",
+        "bis:1900-13-01",
+        "name:\"Test",
+    ] {
+        assert!(Filter::parse(term).is_err(), "{term}");
+    }
+    for mode in [Mode::Types, Mode::Age, Mode::Search, Mode::Largest] {
+        let v = View {
+            mode,
+            filter: "Groß".to_string(),
+            ..Default::default()
+        };
+        let v = if v.mode == Mode::Largest {
+            View {
+                filter: String::new(),
+                ..v
+            }
+        } else {
+            v
+        };
+        assert!(
+            query(&i, &v, &AtomicBool::new(false))
+                .unwrap_err()
+                .contains("Summenüberlauf")
+        );
+    }
+}

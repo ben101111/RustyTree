@@ -68,15 +68,7 @@ fn file_dialog(owner: HWND, save: bool, ext: &str, title: &str) -> Result<Option
     Ok(Some(path))
 }
 
-fn clipboard(owner: HWND, paths: &[PathBuf]) -> Result<(), String> {
-    let mut data = Vec::new();
-    for p in paths {
-        if !data.is_empty() {
-            data.extend([13, 10]);
-        }
-        data.extend(p.as_os_str().encode_wide());
-    }
-    data.push(0);
+pub fn clipboard(owner: HWND, clip: u32, data: &[u16]) -> Result<(), String> {
     // SAFETY: Exactly data.len() UTF-16 values including NUL are copied.
     // Clipboard ownership transfers only if SetClipboardData succeeds.
     unsafe {
@@ -89,7 +81,8 @@ fn clipboard(owner: HWND, paths: &[PathBuf]) -> Result<(), String> {
             std::ptr::copy_nonoverlapping(data.as_ptr(), buffer.cast(), data.len());
             GlobalUnlock(memory);
             if OpenClipboard(owner) != 0 {
-                let ok = EmptyClipboard() != 0
+                let ok = GetClipboardSequenceNumber() == clip
+                    && EmptyClipboard() != 0
                     && !SetClipboardData(CF_UNICODETEXT as u32, memory).is_null();
                 CloseClipboard();
                 if ok {
@@ -134,7 +127,7 @@ struct Apartment;
 impl Apartment {
     fn new() -> Option<Self> {
         // SAFETY: Called at most once on each dedicated shell worker thread.
-        (unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) } >= 0).then_some(Self)
+        (unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) } >= 0).then(|| Self)
     }
 }
 impl Drop for Apartment {
@@ -143,6 +136,11 @@ impl Drop for Apartment {
         unsafe { CoUninitialize() }
     }
 }
+pub enum Document {
+    Snapshot(usize),
+    Report(usize, usize, Format),
+}
+
 impl App {
     pub fn folder_dialog(&self) {
         let seq = self.seq;
@@ -153,23 +151,15 @@ impl App {
             output.send(Event::Picked(seq, result));
         });
     }
-    pub fn send_shell(&self, cmd: usize) {
+    pub fn send_shell(&mut self, cmd: usize) {
         let Some(index) = self.index.clone() else {
             return;
         };
         if self.scanning {
             return;
         }
-        let ids = self.file_keys();
         if cmd == COPY {
-            let paths = if ids.is_empty() {
-                vec![index.path(self.view.focus)]
-            } else {
-                ids.iter().map(|&id| index.path(id)).collect()
-            };
-            if let Err(e) = clipboard(self.window, &paths) {
-                message(self.window, &e)
-            }
+            self.copy_paths(index);
             return;
         }
         if index.offline {
@@ -179,7 +169,7 @@ impl App {
             );
             return;
         }
-        let Some(&id) = ids.first() else { return };
+        let Some(id) = self.first_key() else { return };
         let path = index.path(id);
         let seq = self.seq;
         let output = self.sender.clone();
@@ -190,8 +180,91 @@ impl App {
             }
         });
     }
+    fn copy_paths(&mut self, index: Arc<Index>) {
+        let keys = self.selected_keys();
+        let focus = self.view.focus;
+        let mode = self.view.mode.clone();
+        let result = self.result.clone();
+        let before = self.comparison.clone();
+        self.cancel_previous();
+        let c = self.task.clone();
+        let output = self.sender.clone();
+        let seq = self.seq;
+        self.busy = "Pfade werden vorbereitet …".into();
+        self.status();
+        // SAFETY: Read a generation number, never any existing clipboard data.
+        let clip = unsafe { GetClipboardSequenceNumber() };
+        thread::spawn(move || {
+            let build = || -> Result<Vec<u16>, String> {
+                let mut data = Vec::new();
+                if keys.is_empty() || mode.grouped() {
+                    data.extend(index.path(focus).as_os_str().encode_wide());
+                } else {
+                    for key in keys {
+                        if c.cancelled() {
+                            return Err("Kopieren abgebrochen".into());
+                        }
+                        let path = match mode {
+                            Mode::Changes => {
+                                let ch = result.changes[key as usize];
+                                if let Some(id) = ch.now {
+                                    index.path(id)
+                                } else {
+                                    before
+                                        .as_ref()
+                                        .ok_or("Kein älterer Bestand")?
+                                        .path(ch.before.ok_or("Pfad fehlt")?)
+                                }
+                            }
+                            Mode::Problems => index.path(index.problems[key as usize].node),
+                            _ => index.path(key),
+                        };
+                        if !data.is_empty() {
+                            data.extend([13, 10]);
+                        }
+                        data.extend(path.as_os_str().encode_wide());
+                        if data.len() > 8 * 1024 * 1024 {
+                            return Err("Mehr als 16 MiB Pfadtext. Bitte die Auswahl als Bericht exportieren.".into());
+                        }
+                    }
+                }
+                data.push(0);
+                Ok(data)
+            };
+            output.send(Event::Copy(seq, clip, build()));
+        });
+    }
+    fn choose_document(
+        &self,
+        action: Document,
+        save: bool,
+        ext: &'static str,
+        title: &'static str,
+    ) {
+        if save && self.writer.is_some() {
+            message(
+                self.window,
+                "Es wird bereits gespeichert. Esc bricht den Schreibvorgang ab.",
+            );
+            return;
+        }
+        let seq = self.seq;
+        let output = self.sender.clone();
+        thread::spawn(move || {
+            let _apt = Apartment::new();
+            let result = file_dialog(output.hwnd as HWND, save, ext, title);
+            output.send(Event::Document(seq, action, result));
+        });
+    }
+
     pub fn save_or_load(&mut self, cmd: usize) {
-        if self.scanning {
+        if self.scanning
+            || (cmd != LOAD
+                && self
+                    .index
+                    .as_ref()
+                    .is_none_or(|i| i.cancelled || (cmd == SAVE && i.offline)))
+        {
             return;
         }
         let title = match cmd {
@@ -199,18 +272,45 @@ impl App {
             COMPARE => "Früheren Bestand zum Vergleich wählen",
             _ => "Bestand öffnen",
         };
-        let path = match file_dialog(self.window, cmd == SAVE, "tfg", title) {
-            Ok(Some(p)) => p,
-            Ok(None) => return,
-            Err(e) => {
-                message(self.window, &e);
-                return;
+        self.choose_document(Document::Snapshot(cmd), cmd == SAVE, "tfg", title);
+    }
+
+    pub fn document(&mut self, action: Document, path: PathBuf) {
+        match action {
+            Document::Snapshot(LOAD) => self.begin(path, None),
+            Document::Snapshot(SAVE) => {
+                let Some(index) = self.index.clone() else {
+                    return;
+                };
+                self.write_file(move |c| {
+                    archive::save(&path, &index, &c.stop)
+                        .map(|_| format!("Bestand gespeichert\n{}", path.display()))
+                        .map_err(|e| e.to_string())
+                });
             }
-        };
-        if cmd == LOAD {
-            self.begin(path, None);
+            Document::Snapshot(_) => self.compare_file(path),
+            Document::Report(which, typ, fmt) => self.export_file(which, typ, fmt, path),
+        }
+    }
+
+    fn write_file(
+        &mut self,
+        write: impl FnOnce(&Control) -> Result<String, String> + Send + 'static,
+    ) {
+        if self.writer.is_some() || self.closing {
             return;
         }
+        let control = Arc::new(Control::default());
+        self.writer = Some(control.clone());
+        self.status();
+        let out = self.sender.clone();
+        thread::spawn(move || {
+            out.send(Event::Written(write(&control)));
+        });
+    }
+
+    fn compare_file(&mut self, path: PathBuf) {
+        self.error.clear();
         let Some(index) = self.index.clone() else {
             return;
         };
@@ -219,43 +319,31 @@ impl App {
         let out = self.sender.clone();
         let seq = self.seq;
         let metric = self.view.metric;
-        self.busy = if cmd == SAVE {
-            "Bestand wird gespeichert …"
-        } else {
-            "Bestände werden verglichen …"
-        }
-        .into();
+        self.busy = "Bestände werden verglichen …".into();
         self.status();
         thread::spawn(move || {
-            if cmd == SAVE {
-                let r = archive::save(&path, &index, &c.stop)
-                    .map(|_| format!("Bestand gespeichert\n{}", path.display()))
-                    .map_err(|e| e.to_string());
-                out.send(Event::Notice(seq, r));
-            } else {
-                let v = View {
-                    mode: Mode::Changes,
-                    metric,
-                    sort: Column::Delta,
-                    ..Default::default()
-                };
-                let r = archive::load(&path, &c.stop)
-                    .map_err(|e| e.to_string())
-                    .and_then(|old| {
-                        let data = query::project(&index, &v, Some(&old), &c.stop)?;
-                        Ok((Arc::new(old), data))
-                    });
-                out.send(Event::Compared(seq, r, v));
-            }
+            let v = View {
+                mode: Mode::Changes,
+                metric,
+                sort: Column::Delta,
+                ..Default::default()
+            };
+            let r = archive::load(&path, &c.stop)
+                .map_err(|e| e.to_string())
+                .and_then(|old| {
+                    let data = query::project(&index, &v, Some(&old), &c.stop)?;
+                    Ok((Arc::new(old), data))
+                });
+            out.send(Event::Compared(seq, r, v));
         });
     }
 
     pub fn export(&mut self) {
-        let Some(index) = self.index.clone() else {
+        if self.index.is_none() || self.scanning {
             return;
-        };
+        }
         let pos = anchor(self.ctl(MENU));
-        let options = if self.view.mode.individual() && !self.selection().is_empty() {
+        let options = if send(self.list(), LVM_GETSELECTEDCOUNT, 0, 0) > 0 {
             vec![
                 (1, "Aktuelle Ansicht"),
                 (2, "Nur Auswahl"),
@@ -264,80 +352,94 @@ impl App {
         } else {
             vec![(1, "Aktuelle Ansicht"), (3, "Gesamter Scan")]
         };
-        let which = popup(self.window, &options, pos);
-        if which == 0 {
-            return;
-        }
-        let typ = popup(
-            self.window,
-            &[
-                (1, "CSV · mit Pfaden"),
-                (2, "JSON · mit Pfaden"),
-                (0, ""),
-                (3, "CSV · anonymisiert"),
-                (4, "JSON · anonymisiert"),
-            ],
-            pos,
-        );
-        if typ == 0 {
-            return;
-        }
-        let (fmt, ext) = if typ % 2 == 1 {
-            (Format::Csv, "csv")
-        } else {
-            (Format::Json, "json")
-        };
-        let path = match file_dialog(self.window, true, ext, "Bericht in neue Datei exportieren") {
-            Ok(Some(p)) => p,
-            Ok(None) => return,
-            Err(e) => {
-                message(self.window, &e);
+        let seq = self.seq;
+        popup(self.window, &options, pos, move |a, which| {
+            if seq != a.seq {
                 return;
             }
+            popup(
+                a.window,
+                &[
+                    (1, "CSV · mit Pfaden"),
+                    (2, "JSON · mit Pfaden"),
+                    (0, ""),
+                    (3, "CSV · anonymisiert"),
+                    (4, "JSON · anonymisiert"),
+                ],
+                pos,
+                move |a, typ| {
+                    if seq != a.seq {
+                        return;
+                    }
+                    let (fmt, ext) = if typ % 2 == 1 {
+                        (Format::Csv, "csv")
+                    } else {
+                        (Format::Json, "json")
+                    };
+                    a.choose_document(
+                        Document::Report(which, typ, fmt),
+                        true,
+                        ext,
+                        "Bericht in neue Datei exportieren",
+                    );
+                },
+            );
+        });
+    }
+    fn export_file(&mut self, which: usize, typ: usize, fmt: Format, path: PathBuf) {
+        let Some(index) = self.index.clone() else {
+            return;
         };
-        let keys: Vec<u32> = match which {
-            1 => self.result.rows.iter().map(|r| r.key).collect(),
-            2 => self.selected_keys(),
-            _ => vec![],
+        let selected = if which == 2 {
+            self.selected_keys()
+        } else {
+            vec![]
         };
+        let result = self.result.clone();
         let mode = self.view.mode.clone();
-        let groups: Vec<_> = if mode.grouped() && which == 1 {
-            keys.iter()
-                .map(|&k| self.result.groups[k as usize].clone())
-                .collect()
-        } else {
-            vec![]
-        };
-        let changes: Vec<_> = if mode == Mode::Changes && which == 1 {
-            keys.iter()
-                .map(|&k| self.result.changes[k as usize])
-                .collect()
-        } else {
-            vec![]
-        };
         let metric = self.view.metric;
         let old = self.comparison.clone();
-        self.cancel_previous();
-        self.busy = "Bericht wird geschrieben …".into();
-        self.status();
-        let c = self.task.clone();
-        let out = self.sender.clone();
-        let seq = self.seq;
-        thread::spawn(move || {
+        self.write_file(move |c| {
+            let keys: Vec<u32> = if which == 1 {
+                result.rows.iter().map(|r| r.key).collect()
+            } else {
+                selected
+            };
+            let groups;
+            let changes;
             let scope = match which {
-                2 => Scope::Selection(&keys),
                 3 => Scope::All,
-                _ if mode.grouped() => Scope::Groups(&groups),
+                _ if mode.grouped() => {
+                    groups = keys
+                        .iter()
+                        .map(|&k| result.groups[k as usize].clone())
+                        .collect::<Vec<_>>();
+                    if which == 2 {
+                        Scope::SelectedGroups(&groups)
+                    } else {
+                        Scope::Groups(&groups)
+                    }
+                }
+                2 if mode == Mode::Problems => Scope::SelectedProblems(&keys),
                 _ if mode == Mode::Problems => Scope::Problems(&keys),
                 _ if mode == Mode::Changes => {
-                    Scope::Compare(old.as_deref().unwrap_or(&index), &changes)
+                    changes = keys
+                        .iter()
+                        .map(|&k| result.changes[k as usize])
+                        .collect::<Vec<_>>();
+                    let old = old.as_deref().ok_or("Kein Vergleich geladen")?;
+                    if which == 2 {
+                        Scope::SelectedChanges(old, &changes)
+                    } else {
+                        Scope::Compare(old, &changes)
+                    }
                 }
+                2 => Scope::Selection(&keys),
                 _ => Scope::View(&keys),
             };
-            let r = archive::export(&path, &index, scope, fmt, typ >= 3, metric, &c.stop)
+            archive::export(&path, &index, scope, fmt, typ >= 3, metric, &c.stop)
                 .map(|_| format!("Bericht gespeichert\n{}", path.display()))
-                .map_err(|e| e.to_string());
-            out.send(Event::Notice(seq, r));
+                .map_err(|e| e.to_string())
         });
     }
 }

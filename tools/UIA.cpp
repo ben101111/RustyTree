@@ -31,7 +31,7 @@ struct TestApp {
         STARTUPINFOW start{};
         start.cb = sizeof start;
         start.dwFlags = STARTF_USESHOWWINDOW;
-        start.wShowWindow = SW_SHOWNOACTIVATE;
+        start.wShowWindow = SW_SHOWNORMAL;
         require(CreateProcessW(exe, command.data(), nullptr, nullptr, FALSE, 0, nullptr,
                                nullptr, &start, &process) != FALSE, "CreateProcess");
         CloseHandle(process.hThread);
@@ -134,6 +134,7 @@ static void logical_size(IUIAutomation* client, TestApp& app) {
     auto key = GetDlgItem(app.window, 7);
     auto metric = from(client, key);
     if (name_of(metric.Get()) == L"Größe") return;
+    SetForegroundWindow(app.window);
     // The popup is modal. Post the click asynchronously, then query only
     // the menu owned by the UI thread of this test instance.
     require(PostMessageW(key, BM_CLICK, 0, 0) != FALSE, "open metric menu");
@@ -152,6 +153,7 @@ static void logical_size(IUIAutomation* client, TestApp& app) {
         if (!popup) Sleep(15);
     }
     require(popup != nullptr, "metric popup missing");
+    const bool foreground = GetForegroundWindow() == app.window;
     auto menu = from(client, popup);
     Element size;
     each(client, menu.Get(), TreeScope_Descendants, [&](const Element& e, CONTROLTYPEID t) {
@@ -166,6 +168,9 @@ static void logical_size(IUIAutomation* client, TestApp& app) {
         if (name_of(metric.Get()) == L"Größe") return;
         Sleep(15);
     }
+    std::cerr << "Menu | foreground at open " << foreground
+              << " | foreground at end " << (GetForegroundWindow() == app.window)
+              << " | popup still visible " << IsWindowVisible(popup) << "\n";
     throw std::runtime_error("logical size not applied");
 }
 
@@ -204,6 +209,20 @@ static void test(const wchar_t* exe, const wchar_t* data) {
     require(type_of(list.Get()) == UIA_ListControlTypeId ||
             type_of(list.Get()) == UIA_DataGridControlTypeId, "list role");
     require(items == 2 && first && second, "folder names");
+    // Both controls are custom drawn. If visible, they must still provide
+    // meaningful UIA names. The edit field is intentionally not required.
+    if (auto h = GetDlgItem(app.window, 23); h && IsWindowVisible(h)) {
+        const auto lens = name_of(from(client.Get(), h).Get());
+        require(lens.find(L"Pfadlupe") != std::wstring::npos &&
+                lens.find(L"Testdaten") != std::wstring::npos &&
+                lens.find(L"100 %") != std::wstring::npos, "lens label");
+        std::cout << "Lens | focus and total share accessible\n";
+    }
+    if (auto h = GetDlgItem(app.window, 24); h && IsWindowVisible(h)) {
+        const auto path = name_of(from(client.Get(), h).Get());
+        require(path.find(L"Testdaten") != std::wstring::npos, "breadcrumb label");
+        std::cout << "Path | root accessible\n";
+    }
     logical_size(client.Get(), app);
     ComPtr<IUIAutomationInvokePattern> invoke;
     check(button->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&invoke)), "InvokePattern");

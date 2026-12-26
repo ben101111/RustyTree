@@ -21,6 +21,7 @@ use windows_sys::Win32::{
     Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
     System::{
         IO::CancelSynchronousIo,
+        SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
         Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken},
     },
 };
@@ -31,6 +32,7 @@ pub struct Control {
     paused: Mutex<bool>,
     ready: Condvar,
     workers: usize,
+    budget: Option<usize>,
     active: Mutex<HashMap<thread::ThreadId, OwnedHandle>>,
 }
 
@@ -45,6 +47,33 @@ impl Drop for Worker<'_> {
     }
 }
 impl Control {
+    /// Optional byte budget for the primary arrays, useful for reproducing
+    /// pressure on a small machine without consuming the host's free RAM.
+    pub fn with_index_budget(bytes: usize) -> Self {
+        Self {
+            budget: Some(bytes),
+            ..Self::default()
+        }
+    }
+    fn enough_memory(&self, index: &Index) -> bool {
+        if self
+            .budget
+            .is_some_and(|budget| index.reserved_bytes() > budget)
+        {
+            return false;
+        }
+        let mut status = MEMORYSTATUSEX {
+            dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: Fixed-size, initialized output structure. If no reading is
+        // available, the index still uses fallible reservations on both arrays.
+        if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+            return true;
+        }
+        let margin = 64 * 1024 * 1024 + (index.nodes.len() as u64) * 12;
+        status.ullAvailPageFile > margin && status.ullAvailPhys > 64 * 1024 * 1024
+    }
     pub fn with_workers(workers: usize) -> Self {
         Self {
             workers: workers.clamp(1, 16),
@@ -129,6 +158,7 @@ fn elevated() -> bool {
 
 #[derive(Clone, Debug, Default)]
 pub struct Preview {
+    pub id: u32,
     pub name: String,
     pub dir: bool,
     pub logical: u64,
@@ -136,6 +166,7 @@ pub struct Preview {
     pub files: u32,
     pub modified: u64,
     pub partial: bool,
+    pub overflow: bool,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Progress {
@@ -145,8 +176,10 @@ pub struct Progress {
     pub current: PathBuf,
     pub logical: u64,
     pub allocated: u64,
+    pub overflow: bool,
     pub rows: Vec<Preview>,
     pub finalizing: bool,
+    pub merging: bool,
     pub workers: usize,
 }
 
@@ -207,10 +240,15 @@ fn add_row(p: &mut Progress, index: &Index, id: u32, job: &Job) -> u32 {
     let n = index.node(id);
     p.files += u32::from(!n.is_dir());
     p.dirs += u32::from(n.is_dir());
-    p.logical = p.logical.saturating_add(n.logical);
+    if let Some(sum) = p.logical.checked_add(n.logical) {
+        p.logical = sum;
+    } else {
+        p.overflow = true;
+    }
     p.allocated = p.allocated.saturating_add(n.allocated);
     let top = if job.dir == 0 && p.rows.len() < 512 {
         p.rows.push(Preview {
+            id,
             name: index.title(id),
             dir: n.is_dir(),
             modified: n.modified,
@@ -222,7 +260,11 @@ fn add_row(p: &mut Progress, index: &Index, id: u32, job: &Job) -> u32 {
     };
     if top != NONE {
         let row = &mut p.rows[top as usize];
-        row.logical = row.logical.saturating_add(n.logical);
+        if let Some(sum) = row.logical.checked_add(n.logical) {
+            row.logical = sum;
+        } else {
+            row.overflow = true;
+        }
         row.allocated = row.allocated.saturating_add(n.allocated);
         row.files += u32::from(!n.is_dir());
         row.partial |= n.incomplete();
@@ -236,7 +278,19 @@ pub fn scan(
     mut progress: impl FnMut(&Progress),
 ) -> Result<Index, String> {
     let _coordinator = c.register();
-    let mut index = Index::new(path.to_path_buf());
+    // Keep the stored root in the same lexical form that was scanned.
+    // No canonicalize() call, which would traverse reparse points.
+    let mut normalized = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir if !normalized.pop() => {
+                return Err("Ungültiger Scanpfad".into());
+            }
+            std::path::Component::ParentDir | std::path::Component::CurDir => {}
+            _ => normalized.push(part),
+        }
+    }
+    let mut index = Index::new(normalized);
     index.elevated = elevated();
     let root =
         fs::root_entry(path).map_err(|e| format!("Ordner kann nicht gelesen werden.\n{e}"))?;
@@ -258,6 +312,7 @@ pub fn scan(
     };
     let mut timer = Instant::now();
     let mut first = true;
+    let mut memory_check_at = 1;
     let mut pending = VecDeque::from([(0, NONE)]);
     let mut busy = vec![None; workers];
     thread::scope(|scope| {
@@ -310,6 +365,14 @@ pub fn scan(
                 Err(_) => break,
             };
             let job = busy[batch.worker].as_ref().unwrap();
+            if index.nodes.len() >= memory_check_at {
+                if !c.enough_memory(&index) {
+                    index.problem(0,"Wenig Arbeitsspeicher · Erfassung zum Schutz der bisherigen Werte angehalten".into());
+                    c.cancel();
+                    break 'collect;
+                }
+                memory_check_at = index.nodes.len() + if c.budget.is_some() { 1 } else { 4096 };
+            }
             for entry in batch.entries {
                 let id = match index.push(job.dir, entry) {
                     Ok(id) => id,
@@ -349,13 +412,28 @@ pub fn scan(
     });
     index.cancelled = c.cancelled() || !pending.is_empty() || busy.iter().any(Option::is_some);
     if index.cancelled {
+        let mut skipped = 0u32;
         for (dir, _) in pending
             .into_iter()
             .chain(busy.into_iter().flatten().map(|j| (j.dir, j.top)))
         {
+            if skipped < 8192 {
+                index.problem(
+                    dir,
+                    "Abbruch · Verzeichnis nicht vollständig erfasst".into(),
+                );
+            } else {
+                index.mark_incomplete(dir);
+            }
+            skipped += 1;
+        }
+        if skipped > 8192 {
             index.problem(
-                dir,
-                "Abbruch · Verzeichnis nicht vollständig erfasst".into(),
+                0,
+                format!(
+                    "Abbruch · {} weitere Ordner nicht vollständig erfasst",
+                    skipped - 8192
+                ),
             );
         }
     }
@@ -363,6 +441,10 @@ pub fn scan(
     p.finalizing = true;
     progress(&p);
     index.finish();
+    if c.cancelled() && !index.cancelled {
+        index.cancelled = true;
+        index.problem(0, "Abbruch während der Auswertung".into());
+    }
     index.ended = now();
     Ok(index)
 }
@@ -372,7 +454,7 @@ pub fn refresh(
     old: &Index,
     id: u32,
     c: &Control,
-    progress: impl FnMut(&Progress),
+    mut progress: impl FnMut(&Progress),
 ) -> Result<Index, String> {
     if old.offline {
         return Err("Eine Bestandsdatei kann nicht aktualisiert werden.".into());
@@ -388,11 +470,46 @@ pub fn refresh(
     if id == 0 {
         return scan(&old.root, c, progress);
     }
-    let part = scan(&old.path(id), c, progress)?;
+    let part = scan(&old.path(id), c, &mut progress)?;
     if part.cancelled || c.cancelled() {
         return Err("Aktualisierung abgebrochen. Der vorherige Stand bleibt erhalten.".into());
     }
     let _worker = c.register();
+    progress(&Progress {
+        current: old.path(id),
+        files: part.node(0).files,
+        dirs: part.node(0).dirs,
+        finalizing: true,
+        merging: true,
+        problems: part.problems.len(),
+        ..Default::default()
+    });
+    const MEMORY: &str =
+        "Aktualisierung benötigt mehr Arbeitsspeicher. Der vorherige Stand bleibt erhalten.";
+    let reserve_error = |_: std::collections::TryReserveError| MEMORY.to_string();
+    let verify = || -> Result<(), String> {
+        if !c.proceed() {
+            return Err("Aktualisierung abgebrochen. Der vorherige Stand bleibt erhalten.".into());
+        }
+        Ok(())
+    };
+    let check_root = || -> Result<(), String> {
+        let current = fs::root_entry(&old.root)
+            .map_err(|e| format!("Scanwurzel nicht mehr zugänglich · {e}"))?;
+        if current.identity != old.node(0).id()
+            || (current.identity.is_none() && (old.volume.is_none() || part.volume.is_none()))
+        {
+            return Err(
+                "Scanwurzel nicht verifizierbar. Bitte vollständig neu analysieren.".into(),
+            );
+        }
+        Ok(())
+    };
+    verify()?;
+    check_root()?;
+    if !c.enough_memory(&part) {
+        return Err(MEMORY.into());
+    }
     if old
         .volume
         .as_ref()
@@ -402,34 +519,57 @@ pub fn refresh(
         return Err("Datenträger gewechselt. Bitte vollständig neu analysieren.".into());
     }
     let mut affected = HashSet::new();
-    let mut removed = vec![false; old.nodes.len()];
+    let mut removed = Vec::new();
+    removed
+        .try_reserve_exact(old.nodes.len())
+        .map_err(reserve_error)?;
+    removed.resize(old.nodes.len(), false);
     removed[id as usize] = true;
-    for child in old.descendants(id) {
+    let mut updated = Index::new(old.root.clone());
+    let check_memory = |updated: &Index| -> Result<(), String> {
+        verify()?;
+        if !c.enough_memory(updated) {
+            return Err(MEMORY.into());
+        }
+        Ok(())
+    };
+    for (j, child) in old.descendants(id).enumerate() {
+        if j % 1024 == 0 || c.cancelled() {
+            check_memory(&updated)?;
+        }
         removed[child as usize] = true;
         if let Some(key) = old.node(child).id() {
+            affected.try_reserve(1).map_err(reserve_error)?;
             affected.insert(key);
         }
     }
-    for n in &part.nodes {
+    for (j, n) in part.nodes.iter().enumerate() {
+        if j % 1024 == 0 || c.cancelled() {
+            check_memory(&updated)?;
+        }
         if let Some(key) = n.id() {
+            affected.try_reserve(1).map_err(reserve_error)?;
             affected.insert(key);
         }
     }
-    let mut updated = Index::new(old.root.clone());
     updated.set_root(old.entry(0));
     updated.volume = part.volume.clone();
     updated.elevated = part.elevated;
     updated.started = old.started;
     updated.cancelled = old.cancelled;
-    let mut remap = vec![NONE; old.nodes.len()];
+    let mut remap = Vec::new();
+    remap
+        .try_reserve_exact(old.nodes.len())
+        .map_err(reserve_error)?;
+    remap.resize(old.nodes.len(), NONE);
     let mut replaced = HashSet::new();
     remap[0] = 0;
     for i in 1..old.nodes.len() {
+        if i % 1024 == 0 || c.cancelled() {
+            check_memory(&updated)?;
+        }
         if removed[i] {
             continue;
-        }
-        if c.cancelled() {
-            return Err("Aktualisierung abgebrochen".into());
         }
         let mut entry = old.entry(i as u32);
         if entry.attr & 16 == 0 && entry.identity.is_some_and(|key| affected.contains(&key)) {
@@ -437,6 +577,7 @@ pub fn refresh(
                 Ok(mut fresh) if fresh.attr & 16 == 0 => {
                     fresh.name = entry.name;
                     entry = fresh;
+                    replaced.try_reserve(1).map_err(reserve_error)?;
                     replaced.insert(i as u32);
                 }
                 _ => {
@@ -451,13 +592,25 @@ pub fn refresh(
         remap[i] = updated.push(parent, entry)?;
     }
     for issue in &old.problems {
+        if c.cancelled() {
+            verify()?;
+        }
         let node = remap[issue.node as usize];
         if node != NONE && !replaced.contains(&issue.node) {
             updated.problem(node, issue.message.clone())
         }
     }
-    let mut fresh_map = Vec::with_capacity(part.nodes.len());
+    drop(affected);
+    drop(removed);
+    drop(replaced);
+    let mut fresh_map = Vec::new();
+    fresh_map
+        .try_reserve_exact(part.nodes.len())
+        .map_err(reserve_error)?;
     for (i, n) in part.nodes.iter().enumerate() {
+        if i % 1024 == 0 || c.cancelled() {
+            check_memory(&updated)?;
+        }
         let mut entry = part.entry(i as u32);
         let parent = if i == 0 {
             entry.name = old.name(id).to_vec();
@@ -468,9 +621,15 @@ pub fn refresh(
         fresh_map.push(updated.push(parent, entry)?);
     }
     for issue in part.problems {
+        if c.cancelled() {
+            verify()?;
+        }
         updated.problem(fresh_map[issue.node as usize], issue.message);
     }
+    check_memory(&updated)?;
+    check_root()?;
     updated.finish();
+    verify()?;
     updated.ended = now();
     Ok(updated)
 }

@@ -150,11 +150,22 @@ impl Filter {
                     return Err(format!("Fehlender Wert für {key}"));
                 }
                 match key {
-                    "typ" | "ext" => f.ext.extend(
-                        value
-                            .split(',')
-                            .map(|s| s.trim_start_matches('.').to_string()),
-                    ),
+                    "typ" | "ext" => {
+                        for s in value.split(',') {
+                            let ext = s.trim_start_matches('.');
+                            if ext.is_empty() {
+                                return Err(
+                                    "Leere Erweiterung. Für Dateien ohne Endung typ:ohne angeben."
+                                        .into(),
+                                );
+                            }
+                            f.ext.push(if s == "ohne" {
+                                String::new()
+                            } else {
+                                ext.into()
+                            });
+                        }
+                    }
                     "pfad" | "path" => f.path.push(Pattern::new(&value.replace('/', r"\"))),
                     "min" => f.lo = Some(amount(value)?),
                     "max" => f.hi = Some(amount(value)?),
@@ -203,11 +214,7 @@ impl Filter {
                 return false;
             }
             let ext = extension(index, id);
-            let e = if ext.is_empty() {
-                "ohne"
-            } else {
-                ext.trim_start_matches('.')
-            };
+            let e = ext.trim_start_matches('.');
             if !self.ext.iter().any(|x| x == e) {
                 return false;
             }

@@ -4,6 +4,7 @@ mod comparison;
 mod report;
 mod snapshot;
 
+pub(crate) use comparison::compare_view;
 pub use comparison::{Change, ChangeKind, compare};
 pub use report::{Format, GroupRow, Scope, export};
 pub use snapshot::{load, save};
@@ -172,4 +173,37 @@ fn write_new(
         return Err(e);
     }
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    #[test]
+    fn simulated_disk_full_removes_only_the_new_file() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "Tiefgang-Volume-{}-{}",
+            std::process::id(),
+            crate::model::now()
+        ));
+        std::fs::create_dir(&dir)?;
+        let cancel = AtomicBool::new(false);
+        let path = dir.join("Messung.csv");
+        let problem = write_new(&path, &cancel, |mut file| {
+            file.write_all(b"prefix")?;
+            Err(io::Error::from_raw_os_error(112))
+        })
+        .unwrap_err();
+        assert_eq!(problem.raw_os_error(), Some(112));
+        assert!(!path.try_exists()?);
+        write_new(&path, &cancel, |mut file| file.write_all(b"Original"))?;
+        assert_eq!(
+            write_new(&path, &cancel, |_| panic!("existing file reopened"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&path)?, b"Original");
+        std::fs::remove_file(path)?;
+        std::fs::remove_dir(dir)
+    }
 }

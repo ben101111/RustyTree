@@ -15,6 +15,9 @@ pub enum Event {
     Rows(u64, Result<ResultSet, String>, View),
     Compared(u64, Result<(Arc<Index>, ResultSet), String>, View),
     Notice(u64, Result<String, String>),
+    Written(Result<String, String>),
+    Copy(u64, u32, Result<Vec<u16>, String>),
+    Document(u64, transfer::Document, Result<Option<PathBuf>, String>),
     Route(u64, Vec<u32>),
     Picked(u64, Option<PathBuf>),
 }
@@ -48,6 +51,7 @@ pub struct App {
     pub widths: std::collections::HashMap<Column, i32>,
     pub refresh_path: Option<PathBuf>,
     pub cli: Option<PathBuf>,
+    pub compact: Option<(i32, i32)>,
     pub disks: Vec<Disk>,
     pub home: bool,
     pub scanning: bool,
@@ -55,17 +59,20 @@ pub struct App {
     pub start: Instant,
     pub progress: Progress,
     pub index: Option<Arc<Index>>,
-    pub result: ResultSet,
+    pub result: Arc<ResultSet>,
     pub view: View,
     pub back: Vec<View>,
     pub forward: Vec<View>,
     pub task: Arc<Control>,
+    pub writer: Option<Arc<Control>>,
+    pub closing: bool,
     pub seq: u64,
     pub sender: Sender,
     pub rx: mpsc::Receiver<Event>,
     pub columns: Vec<(Column, i32)>,
     pub error: String,
     pub exact: bool,
+    pub metric_choice: Option<Metric>,
 }
 impl App {
     pub fn new(window: HWND) -> Self {
@@ -131,6 +138,7 @@ impl App {
             widths: Default::default(),
             refresh_path: None,
             cli: None,
+            compact: None,
             disks: vec![],
             home: true,
             scanning: false,
@@ -138,17 +146,20 @@ impl App {
             start: Instant::now(),
             progress: Progress::default(),
             index: None,
-            result: ResultSet::default(),
+            result: Arc::default(),
             view: View::default(),
             back: Vec::new(),
             forward: Vec::new(),
             task: Arc::new(Control::default()),
+            writer: None,
+            closing: false,
             seq: 0,
             sender,
             rx,
             columns: vec![],
             error: String::new(),
             exact: false,
+            metric_choice: None,
         }
     }
     pub fn restyle(&mut self, theme: Theme, zoom: u32) {
@@ -206,6 +217,15 @@ impl App {
         }
         r
     }
+    pub fn first_selected(&self) -> Option<usize> {
+        for flags in [LVNI_FOCUSED | LVNI_SELECTED, LVNI_SELECTED] {
+            let i = send(self.list(), LVM_GETNEXTITEM, usize::MAX, flags as isize);
+            if i >= 0 && (i as usize) < self.count() {
+                return Some(i as usize);
+            }
+        }
+        None
+    }
     pub fn selected_keys(&self) -> Vec<u32> {
         if send(self.list(), LVM_GETSELECTEDCOUNT, 0, 0) as usize == self.count() {
             return self.result.rows.iter().map(|r| r.key).collect();
@@ -244,7 +264,16 @@ impl App {
     pub fn state(&self) -> View {
         let mut s = self.view.clone();
         s.top = send(self.list(), LVM_GETTOPINDEX, 0, 0) as i32;
-        s.selected = self.selected_keys();
+        s.select_all = self.count() > 1
+            && send(self.list(), LVM_GETSELECTEDCOUNT, 0, 0) as usize == self.count();
+        s.selected = if s.select_all {
+            vec![]
+        } else {
+            self.selected_keys()
+                .into_iter()
+                .map(|k| self.result.identity(k))
+                .collect()
+        };
         s
     }
     pub fn cancel_previous(&mut self) {
@@ -269,6 +298,14 @@ impl App {
         self.refresh_path = part.map(|_| path.clone());
         self.cli = Some(path.clone());
         self.panel.reset();
+        self.panel.route.clear();
+        if let Some((w, h)) = self.compact.take() {
+            expand_start(self.window, w, h, self.dpi);
+        }
+        // SAFETY: Timer 1 is owned by this window, stopped when the scan ends.
+        unsafe {
+            SetTimer(self.window, 1, 125, None);
+        }
         self.paused = false;
         self.scanning = true;
         self.home = false;
@@ -279,7 +316,7 @@ impl App {
         self.error.clear();
         self.back.clear();
         self.forward.clear();
-        self.result = ResultSet::default();
+        self.result = Arc::default();
         self.view = View {
             metric: Metric::Logical,
             ..Default::default()
@@ -306,6 +343,7 @@ impl App {
                 && path
                     .extension()
                     .is_some_and(|x| x.eq_ignore_ascii_case("tfg"))
+                && fs::inspect(&path).is_ok_and(|e| e.attr & 16 == 0 && !e.skip)
             {
                 archive::load(&path, &c.stop).map_err(|e| e.to_string())
             } else if let (Some(id), Some(index)) = (part, old) {
@@ -327,6 +365,7 @@ impl App {
             self.back.push(self.state());
             self.forward.clear();
             target.selected.clear();
+            target.select_all = false;
             target.top = 0;
         }
         self.cancel_previous();
@@ -389,10 +428,20 @@ impl App {
                 self.status();
             }
             Event::Done(seq, r) if seq == self.seq => {
+                let selected = if self.refresh_path.is_none() {
+                    self.selection()
+                        .into_iter()
+                        .filter_map(|row| self.progress.rows.get(row).map(|p| u64::from(p.id)))
+                        .collect()
+                } else {
+                    vec![]
+                };
                 self.scanning = false;
+                self.clear();
+                self.progress = Progress::default();
                 match r {
                     Ok(index) => {
-                        let metric = index.preferred();
+                        let metric = self.metric_choice.unwrap_or_else(|| index.preferred());
                         let focus = self
                             .refresh_path
                             .take()
@@ -409,15 +458,17 @@ impl App {
                             })
                             .unwrap_or(0);
                         self.index = Some(Arc::new(index));
-                        self.result = ResultSet::default();
-                        self.navigate(
-                            View {
-                                focus,
-                                metric,
-                                ..View::default()
-                            },
-                            false,
-                        );
+                        self.result = Arc::default();
+                        self.view = View {
+                            focus,
+                            metric,
+                            selected,
+                            ..View::default()
+                        };
+                        self.set_count();
+                        caption(self.ctl(METRIC), metric.label());
+                        self.layout();
+                        self.navigate(self.view.clone(), false);
                     }
                     Err(e) => {
                         self.error = e;
@@ -429,6 +480,28 @@ impl App {
                             self.navigate(View::default(), false)
                         }
                     }
+                }
+            }
+            Event::Document(seq, action, result) if seq == self.seq => match result {
+                Ok(Some(path)) => self.document(action, path),
+                Ok(None) => {}
+                Err(e) => message(self.window, &e),
+            },
+            Event::Copy(seq, clip, data) if seq == self.seq => {
+                self.busy.clear();
+                self.status();
+                if let Err(e) = data.and_then(|data| transfer::clipboard(self.window, clip, &data))
+                {
+                    message(self.window, &e);
+                }
+            }
+            Event::Written(res) => {
+                self.writer = None;
+                self.status();
+                if self.closing {
+                    post(self.window, WM_CLOSE, 0, 0);
+                } else {
+                    message(self.window, &res.unwrap_or_else(|e| e));
                 }
             }
             Event::Notice(seq, res) if seq == self.seq => {
@@ -457,8 +530,11 @@ impl App {
             Event::Picked(seq, Some(path)) if seq == self.seq => self.begin(path, None),
             Event::Compared(seq, r, view) if seq == self.seq => match r {
                 Ok((before, table)) => {
+                    self.back.retain(|v| v.mode != Mode::Changes);
                     self.comparison = Some(before);
-                    self.back.push(self.state());
+                    if self.view.mode != Mode::Changes {
+                        self.back.push(self.state());
+                    }
                     self.forward.clear();
                     self.receive(Event::Rows(seq, Ok(table), view));
                 }
@@ -474,7 +550,7 @@ impl App {
                 match r {
                     Ok(table) => {
                         self.clear();
-                        self.result = table;
+                        self.result = Arc::new(table);
                         self.finding = matches!(view.mode, Mode::Search | Mode::Problems);
                         if self.finding {
                             caption(self.ctl(FILTER), &view.filter);
@@ -515,7 +591,7 @@ impl App {
         }
         let mut first = true;
         let mut found = None;
-        if self.view.selected.len() == self.count() {
+        if self.view.select_all {
             self.select(usize::MAX, false);
             self.select(0, true);
             first = false;
@@ -523,7 +599,7 @@ impl App {
             let ids: std::collections::HashSet<_> = self.view.selected.iter().copied().collect();
             let mut pending = ids.len();
             for (i, row) in self.result.rows.iter().enumerate() {
-                if ids.contains(&row.key) {
+                if ids.contains(&self.result.identity(row.key)) {
                     if first {
                         found = Some(i);
                     }
@@ -567,16 +643,18 @@ impl App {
                 "Abbruch angefordert"
             } else if self.paused {
                 "Pausiert"
+            } else if p.merging {
+                "Teilbaum wird eingebunden"
             } else if p.finalizing {
                 "Auswertung"
             } else {
                 "Analysiere …"
             };
             format!(
-                "{name}    {} Dateien    {} Ordner    {:.1} s    {} Hinweise    {}",
+                "{name}    {} Dateien    {} Ordner    {} s    {} Hinweise    {}",
                 number(p.files as u64),
                 number(p.dirs as u64),
-                self.start.elapsed().as_secs_f32(),
+                format!("{:.1}", self.start.elapsed().as_secs_f32()).replace('.', ","),
                 p.problems,
                 p.current.display()
             )
@@ -595,7 +673,9 @@ impl App {
             } else {
                 "Fertig"
             };
-            let summary = if self.view.mode == Mode::Changes {
+            let summary = if self.view.mode == Mode::Changes && self.view.today {
+                format!("{} aktuelle Dateien", number(self.count() as u64))
+            } else if self.view.mode == Mode::Changes {
                 format!("{} Änderungen", number(self.count() as u64))
             } else if self.view.mode == Mode::Problems {
                 format!("{} Hinweise", number(self.count() as u64))
@@ -609,7 +689,11 @@ impl App {
             } else {
                 format!(
                     "{}    {} Dateien    {} Ordner",
-                    bytes(n.value(self.view.metric), self.exact),
+                    if n.known(self.view.metric) {
+                        bytes(n.value(self.view.metric), self.exact)
+                    } else {
+                        "—".into()
+                    },
                     number(n.files as u64),
                     number(n.dirs as u64)
                 )
@@ -619,6 +703,15 @@ impl App {
             format!("{name}    {summary}    {seconds} s")
         } else {
             "Auswertung …".into()
+        };
+        let s = if let Some(c) = &self.writer {
+            if c.cancelled() {
+                "Speichern wird abgebrochen …".into()
+            } else {
+                format!("Speichern …   Esc zum Abbrechen     ·     {s}")
+            }
+        } else {
+            s
         };
         caption(self.ctl(STATUS), &s);
         if let Some(index) = &self.index {

@@ -35,7 +35,7 @@ impl App {
             View {
                 focus: index.node(id).parent,
                 metric: self.view.metric,
-                selected: vec![id],
+                selected: vec![u64::from(id)],
                 ..View::default()
             },
             false,
@@ -60,7 +60,7 @@ impl App {
             return;
         }
         let Some(&row) = row
-            .or_else(|| self.selection().first().copied())
+            .or_else(|| self.first_selected())
             .and_then(|i| self.result.rows.get(i))
         else {
             return;
@@ -74,7 +74,7 @@ impl App {
                     Mode::Members(g.title.clone(), self.view.mode == Mode::Age),
                 );
             }
-            Mode::Problems => self.file_info(index.problems[key as usize].node),
+            Mode::Problems => self.issue_info(key),
             Mode::Changes => {
                 let ch = self.result.changes[key as usize];
                 if let Some(id) = ch.now {
@@ -88,7 +88,11 @@ impl App {
                             "{}\n{}\nFrüher   {}",
                             old.path(id).display(),
                             ch.kind.label(),
-                            bytes(old.node(id).value(self.view.metric), true)
+                            if old.node(id).known(self.view.metric) {
+                                bytes(old.node(id).value(self.view.metric), true)
+                            } else {
+                                "unbekannt".into()
+                            }
                         ),
                     );
                 }
@@ -172,9 +176,27 @@ impl App {
                 self.finding = false;
                 self.editing = false;
                 self.view = View::default();
-                self.result = ResultSet::default();
+                self.back.clear();
+                self.forward.clear();
+                self.panel.reset();
+                self.panel.route.clear();
+                self.cli = None;
+                self.progress = Progress::default();
+                self.result = Arc::default();
                 self.clear();
                 self.set_count();
+                let system = format!(
+                    "{}\\",
+                    std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())
+                );
+                caption(self.ctl(PATH), &system);
+                if let Some(ix) = self
+                    .disks
+                    .iter()
+                    .position(|d| d.root.eq_ignore_ascii_case(&system))
+                {
+                    self.select(ix, true);
+                }
                 self.layout();
                 self.status();
                 focus(self.ctl(PATH));
@@ -188,6 +210,12 @@ impl App {
             STOP if !self.busy.is_empty() => {
                 self.cancel_previous();
                 self.error = "Vorgang abgebrochen".into();
+                self.status();
+            }
+            STOP if self.writer.is_some() => {
+                if let Some(writer) = &self.writer {
+                    writer.cancel();
+                }
                 self.status();
             }
             PAUSE if self.scanning && !self.task.cancelled() => {
@@ -209,10 +237,7 @@ impl App {
                     (MAP, "Speicherkarte"),
                     (FOLLOW, "Größtem Zweig folgen"),
                 ];
-                let id = popup(self.window, &items, anchor(self.ctl(MENU)));
-                if id != 0 {
-                    self.act(id)
-                }
+                popup(self.window, &items, anchor(self.ctl(MENU)), App::act);
             }
             EXACT => {
                 self.exact = !self.exact;
@@ -221,14 +246,12 @@ impl App {
                 self.status();
             }
             METRIC if !self.scanning => {
-                let choice = popup(
+                popup(
                     self.window,
                     &[(1, "Größe"), (2, "Belegt"), (3, "Eindeutig belegt")],
                     anchor(self.ctl(METRIC)),
+                    App::set_metric,
                 );
-                if choice != 0 {
-                    self.set_metric(choice);
-                }
             }
             REFRESH if !self.home && self.index.as_ref().is_none_or(|i| !i.offline) => {
                 let p = self
@@ -247,12 +270,9 @@ impl App {
                     let mut id = if cmd == SUBSCAN {
                         self.view.focus
                     } else {
-                        self.file_keys().first().copied().unwrap_or(self.view.focus)
+                        self.first_key().unwrap_or(self.view.focus)
                     };
-                    if !i.node(id).is_dir()
-                        || i.node(id).skipped()
-                        || self.view.mode == Mode::Problems
-                    {
+                    if !i.node(id).is_dir() || i.node(id).skipped() {
                         id = i.node(id).parent
                     }
                     self.begin(i.path(id), Some(id));
@@ -293,7 +313,7 @@ impl App {
                     MAP => Mode::Map,
                     UP if self.view.mode == Mode::Map => Mode::Map,
                     LINKS => {
-                        let Some(id) = self.file_keys().first().copied() else {
+                        let Some(id) = self.first_key() else {
                             return;
                         };
                         Mode::Links(i.node(id).owner)
@@ -310,8 +330,10 @@ impl App {
                     Column::Value
                 };
                 v.desc = true;
+                v.today = cmd == TODAY;
                 v.top = 0;
                 v.selected.clear();
+                v.select_all = false;
                 self.navigate(v, false);
             }
             FOLLOW if !self.scanning => {
@@ -348,12 +370,16 @@ impl App {
                 self.go(self.view.focus, Mode::Tree);
             }
             FILE_INFO => {
-                if let Some(&key) = self.file_keys().first() {
+                if self.view.mode == Mode::Problems
+                    && let Some(row) = self.first_selected()
+                {
+                    self.issue_info(self.result.rows[row].key);
+                } else if let Some(key) = self.first_key() {
                     self.file_info(key)
                 }
             }
             SHOW_TREE => {
-                if let Some(&key) = self.file_keys().first() {
+                if let Some(key) = self.first_key() {
                     self.reveal(key)
                 }
             }
@@ -379,6 +405,7 @@ impl App {
             2 => Metric::Allocated,
             _ => Metric::Unique,
         };
+        self.metric_choice = Some(v.metric);
         self.navigate(v, false);
     }
     pub fn key(&mut self, msg: &MSG) -> bool {
@@ -416,7 +443,7 @@ impl App {
                 self.step_panel(LENS, 1);
                 return true;
             }
-            VK_ESCAPE if self.scanning || !self.busy.is_empty() => STOP,
+            VK_ESCAPE if self.scanning || !self.busy.is_empty() || self.writer.is_some() => STOP,
             VK_ESCAPE if self.editing => {
                 self.editing = false;
                 self.layout();
@@ -433,7 +460,7 @@ impl App {
             VK_RETURN if w == self.ctl(PATH) => GO,
             VK_RETURN if w == self.ctl(FILTER) => SEARCH,
             VK_RETURN if w == self.list() => {
-                self.open(self.selection().first().copied());
+                self.open(self.first_selected());
                 return true;
             }
             VK_RETURN if (1..MAX_CONTROL).contains(&id) => id,
@@ -461,7 +488,7 @@ impl App {
                 return true;
             }
             VK_LEFT | VK_RIGHT if w == self.list() && self.view.mode == Mode::Tree => {
-                if let Some(&id) = self.selected_keys().first()
+                if let Some(id) = self.first_key()
                     && self.view.expanded.contains(&id) == (key == VK_LEFT)
                 {
                     self.toggle(id);

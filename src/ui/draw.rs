@@ -17,8 +17,7 @@ impl App {
                 | (AGE, Mode::Age)
                 | (MAP, Mode::Map)
         ) || self.view.mode == Mode::Changes
-            && ((id == TODAY && self.view.sort == Value)
-                || (id == UPDATES && self.view.sort == Delta));
+            && ((id == TODAY && self.view.today) || (id == UPDATES && !self.view.today));
         let primary = matches!(id, GO | SEARCH);
         let disabled = (id == BACK && self.back.is_empty())
             || (id == FORWARD && self.forward.is_empty())
@@ -58,6 +57,12 @@ impl App {
                 }
                 if matches!(id, STATUS | CAPTION | ISSUES) {
                     dc.fill(box_at(0, 0, r.right, 1), c.line);
+                    if id == STATUS && self.scanning && !self.paused && !self.task.cancelled() {
+                        let span = r.right.max(1);
+                        let offset = (self.start.elapsed().as_millis() as u64 % 2300 * span as u64
+                            / 2300) as i32;
+                        dc.fill(box_at(offset, 0, span / 6, self.px(2)), c.primary);
+                    }
                     if id == STATUS || id == CAPTION {
                         if !self.error.is_empty() && id == STATUS {
                             ink = c.signal;
@@ -174,11 +179,8 @@ impl App {
                 let Some(&(col, _)) = self.columns.get(n.dwItemSpec) else {
                     return 0;
                 };
-                let mut text = self.title(col).to_string();
+                let text = self.header_title(col);
                 let active = col == self.view.sort && !self.home && !self.scanning;
-                if active {
-                    text.push_str(if self.view.desc { "  ↓" } else { "  ↑" });
-                }
                 let r = n.rc;
                 d.fill(
                     r,
@@ -286,7 +288,18 @@ impl App {
             .get(row)
             .filter(|_| !self.home && !self.scanning && self.view.mode.individual());
         let index = self.index.as_deref();
-        let node = data.and_then(|r| index.map(|i| i.node(r.key)));
+        let node = if self.view.mode == Mode::Changes && !self.scanning && !self.home {
+            let ch = &self.result.changes[self.result.rows[row].key as usize];
+            if let Some(id) = ch.now {
+                index.map(|i| i.node(id))
+            } else {
+                ch.before
+                    .zip(self.comparison.as_ref())
+                    .map(|(id, i)| i.node(id))
+            }
+        } else {
+            data.and_then(|r| index.map(|i| i.node(r.key)))
+        };
         let hot = self.panel.hot_row == Some(row)
             || data.is_some_and(|r| self.panel.hover_key == Some(r.key));
         let ink = if selected { c.on_selected } else { c.ink };
@@ -383,19 +396,24 @@ impl App {
                         .as_ref()
                         .map(|v| (v.total.saturating_sub(v.free), v.total))
                 } else if self.scanning {
-                    Some((self.progress.rows[row].logical, self.progress.logical))
+                    (!self.progress.overflow)
+                        .then_some((self.progress.rows[row].logical, self.progress.logical))
                 } else if self.view.mode.grouped() {
                     Some((
                         self.result.groups[self.result.rows[row].key as usize].bytes,
                         self.result.total,
                     ))
                 } else {
-                    node.zip(index).map(|(n, i)| {
-                        (
-                            n.value(self.view.metric),
-                            i.node(n.parent).value(self.view.metric),
-                        )
-                    })
+                    node.zip(index)
+                        .filter(|(n, i)| {
+                            n.known(self.view.metric) && i.node(n.parent).known(self.view.metric)
+                        })
+                        .map(|(n, i)| {
+                            (
+                                n.value(self.view.metric),
+                                i.node(n.parent).value(self.view.metric),
+                            )
+                        })
                 };
                 if let Some((num, den)) = ratio
                     && den != 0

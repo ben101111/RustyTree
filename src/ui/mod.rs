@@ -40,10 +40,32 @@ mod table;
 
 const READY: u32 = WM_APP + 1;
 
-thread_local! {static STATE:RefCell<Option<App>>=const{RefCell::new(None)};}
+thread_local! {
+    static STATE:RefCell<Option<App>>=const{RefCell::new(None)};
+    static PENDING:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+    static MODALS:RefCell<std::collections::VecDeque<Modal>>=const{RefCell::new(std::collections::VecDeque::new())};
+}
+type Modal = Box<dyn FnOnce()>;
+// Native menus, message boxes and file dialogs run nested message loops.
+// Only enter these after the outer dispatch released its mutable UI borrow.
+// In particular, owner drawing, accessibility and scan updates remain live.
+fn defer(owner: HWND, call: impl FnOnce() + 'static) {
+    MODALS.with(|q| q.borrow_mut().push_back(Box::new(call)));
+    post(owner, WM_NULL, 0, 0);
+}
 fn access<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
     // Never hand out two mutable aliases on nested Win32 callbacks.
-    STATE.with(|slot| slot.try_borrow_mut().ok()?.as_mut().map(f))
+    STATE.with(|slot| {
+        let mut borrow = slot.try_borrow_mut().ok()?;
+        let app = borrow.as_mut()?;
+        let result = f(app);
+        // A native dialog/menu may have dispatched READY in a nested loop.
+        // Redeliver one notification after returning to the outer loop.
+        if PENDING.with(|p| p.replace(false)) {
+            post(app.window, READY, 0, 0);
+        }
+        Some(result)
+    })
 }
 fn notify(a: &mut App, l: isize) -> isize {
     // SAFETY: Notifications come from our Unicode list. Each code determines
@@ -109,6 +131,17 @@ unsafe extern "system" fn procedure(w: HWND, msg: u32, wp: usize, lp: isize) -> 
     // created after CreateWindowExW and dropped after its message loop finishes.
     unsafe {
         let done = match msg {
+            WM_CLOSE => access(|a| {
+                if let Some(writer) = &a.writer {
+                    a.closing = true;
+                    writer.cancel();
+                    a.status();
+                    true
+                } else {
+                    false
+                }
+            })
+            .and_then(|wait| wait.then_some(0)),
             WM_DESTROY => {
                 PostQuitMessage(0);
                 Some(0)
@@ -196,9 +229,24 @@ unsafe extern "system" fn procedure(w: HWND, msg: u32, wp: usize, lp: isize) -> 
                 }
                 Some(0)
             }
+            WM_TIMER if wp == 1 => access(|a| {
+                if a.scanning {
+                    if !a.paused {
+                        a.status();
+                        invalidate(a.window);
+                    }
+                } else {
+                    KillTimer(w, 1);
+                }
+                0
+            }),
             READY => access(|a| {
                 a.drain();
                 0
+            })
+            .or_else(|| {
+                PENDING.with(|p| p.set(true));
+                Some(0)
             }),
             _ => None,
         };
@@ -231,8 +279,14 @@ pub fn run() {
         let mut work = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0);
         let scale = GetDpiForSystem() as i32;
-        let width = (1100 * scale / 96).min(work.right - work.left).max(400);
-        let height = (710 * scale / 96).min(work.bottom - work.top).max(310);
+        let source = std::env::args_os().nth(1);
+        let (dw, dh) = if source.is_none() {
+            (900, 302)
+        } else {
+            (1100, 710)
+        };
+        let width = (dw * scale / 96).min(work.right - work.left).max(400);
+        let height = (dh * scale / 96).min(work.bottom - work.top).max(310);
         let w = CreateWindowExW(
             WS_EX_ACCEPTFILES,
             class.as_ptr(),
@@ -252,6 +306,9 @@ pub fn run() {
             return;
         }
         let mut app = App::new(w);
+        if source.is_none() {
+            app.compact = Some((width, height));
+        }
         app.layout();
         app.status();
         let initial = app.list();
@@ -259,7 +316,7 @@ pub fn run() {
         ShowWindow(w, SW_SHOW);
         UpdateWindow(w);
         focus(initial);
-        if let Some(path) = std::env::args_os().nth(1) {
+        if let Some(path) = source {
             access(|a| a.begin(PathBuf::from(path), None));
         }
         let mut msg = MSG::default();
@@ -271,6 +328,12 @@ pub fn run() {
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            while IsWindow(w) != 0 {
+                let Some(call) = MODALS.with(|q| q.borrow_mut().pop_front()) else {
+                    break;
+                };
+                call();
+            }
         }
         STATE.with(|s| {
             if let Some(a) = s.borrow_mut().take() {

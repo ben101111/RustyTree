@@ -31,9 +31,12 @@ pub enum Scope<'a> {
     Selection(&'a [u32]),
     /// Indizes in Index.problems, keine Knoten-IDs.
     Problems(&'a [u32]),
+    SelectedProblems(&'a [u32]),
     Groups(&'a [GroupRow]),
+    SelectedGroups(&'a [GroupRow]),
     /// Früherer Index und die angezeigte Reihenfolge der Änderungen.
     Compare(&'a Index, &'a [Change]),
+    SelectedChanges(&'a Index, &'a [Change]),
 }
 
 impl Scope<'_> {
@@ -45,6 +48,9 @@ impl Scope<'_> {
             Self::Groups(rows) => ("Gruppen", rows.len()),
             Self::Compare(_, rows) => ("Vergleich", rows.len()),
             Self::Problems(ids) => ("Hinweise", ids.len()),
+            Self::SelectedProblems(ids) => ("Auswahl · Hinweise", ids.len()),
+            Self::SelectedGroups(rows) => ("Auswahl · Gruppen", rows.len()),
+            Self::SelectedChanges(_, rows) => ("Auswahl · Vergleich", rows.len()),
         }
     }
 }
@@ -243,7 +249,7 @@ impl<'a> Row<'a> {
             Scope::Selection(ids) | Scope::View(ids) => {
                 Self::item(index, ids[i], metric, anonymous)
             }
-            Scope::Problems(ids) => {
+            Scope::Problems(ids) | Scope::SelectedProblems(ids) => {
                 let p = index
                     .problems
                     .get(ids[i] as usize)
@@ -256,7 +262,7 @@ impl<'a> Row<'a> {
                 };
                 Ok(row)
             }
-            Scope::Groups(rows) => {
+            Scope::Groups(rows) | Scope::SelectedGroups(rows) => {
                 let g = &rows[i];
                 Ok(Self {
                     kind: "Gruppe",
@@ -271,7 +277,7 @@ impl<'a> Row<'a> {
                     ..Self::default()
                 })
             }
-            Scope::Compare(old, changes) => {
+            Scope::Compare(old, changes) | Scope::SelectedChanges(old, changes) => {
                 let c = changes[i];
                 let mut row = if let Some(id) = c.now {
                     Self::item(index, id, metric, anonymous)?
@@ -370,7 +376,9 @@ fn render(
     };
     let (start, end) = (utc(index.started), utc(index.ended));
     let (old_start, old_end) = match scope {
-        Scope::Compare(old, _) => (utc(old.started), utc(old.ended)),
+        Scope::Compare(old, _) | Scope::SelectedChanges(old, _) => {
+            (utc(old.started), utc(old.ended))
+        }
         _ => (String::new(), String::new()),
     };
     let meta = [

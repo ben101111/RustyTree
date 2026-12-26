@@ -61,6 +61,9 @@ pub struct Node {
 }
 
 impl Node {
+    pub fn overflowed(&self) -> bool {
+        self.flags & OVERFLOW != 0
+    }
     pub fn has_issue(&self) -> bool {
         self.flags & HAS_ISSUE != 0
     }
@@ -84,7 +87,7 @@ impl Node {
         (self.flags & NO_ID == 0).then_some(self.identity)
     }
     pub fn known(&self, metric: Metric) -> bool {
-        if self.flags & OVERFLOW != 0 {
+        if self.overflowed() {
             return false;
         }
         if self.is_dir() {
@@ -224,6 +227,14 @@ impl Index {
             .map_err(|_| "Zu wenig Arbeitsspeicher für den Index".into())
     }
 
+    pub(crate) fn reserved_bytes(&self) -> usize {
+        self.nodes.capacity() * size_of::<Node>() + self.names.capacity() * size_of::<u16>()
+    }
+
+    pub(crate) fn mark_incomplete(&mut self, id: u32) {
+        self.nodes[id as usize].flags |= HAS_ISSUE;
+    }
+
     pub fn push(&mut self, parent: u32, e: Entry) -> Result<u32, String> {
         let id = self.nodes.len();
         if id >= NONE as usize || self.names.len() + e.name.len() > u32::MAX as usize {
@@ -237,8 +248,13 @@ impl Index {
         }
         let mut n = Node::new(id as u32, parent, self.names.len() as u32, &e);
         n.next = p.first;
-        self.nodes
-            .try_reserve(1)
+        // Avoid doubling a multi-million-entry arena at the next power of two.
+        let reserve = if self.nodes.len() == self.nodes.capacity() && id >= 1_048_576 {
+            self.nodes.try_reserve_exact(id / 4)
+        } else {
+            self.nodes.try_reserve(1)
+        };
+        reserve
             .and_then(|_| self.names.try_reserve(e.name.len()))
             .map_err(|_| "Arbeitsspeicher erschöpft".to_string())?;
         self.names.extend_from_slice(&e.name);
@@ -433,6 +449,9 @@ impl Index {
                     || n.links != base.links
                     || (n.links > 0 && n.links < group.len() as u32)
                     || n.known(Metric::Allocated) != base.known(Metric::Allocated)
+                    || n.ads_known() != base.ads_known()
+                    || n.skipped() != base.skipped()
+                    || n.has_issue() != base.has_issue()
                     || n.modified != base.modified
             });
             for &id in group {
@@ -531,13 +550,19 @@ impl Index {
                 continue;
             }
             s.add(Part::Allocated, n.allocated);
+            if !n.known(Metric::Allocated) {
+                s.unknown += 1;
+            }
+            // Contradictory link observations have no representative size.
+            // Deduct each observed path's own contribution as uncertain.
+            if n.flags & AMBIGUOUS != 0 {
+                s.add(Part::Uncertain, n.allocated);
+                continue;
+            }
             let c = &mut count[n.owner as usize];
             *c += 1;
             if *c > 1 {
                 s.add(Part::Duplicates, n.allocated)
-            }
-            if !n.known(Metric::Allocated) {
-                s.unknown += 1;
             }
         }
         for (i, c) in count.iter().copied().enumerate() {

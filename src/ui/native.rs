@@ -135,7 +135,21 @@ impl Drop for Font {
         }
     }
 }
-pub fn popup(owner: HWND, items: &[(usize, &str)], pos: POINT) -> usize {
+pub fn popup(
+    owner: HWND,
+    items: &[(usize, &str)],
+    pos: POINT,
+    chosen: impl FnOnce(&mut App, usize) + 'static,
+) {
+    let labels: Vec<_> = items.iter().map(|&(id, s)| (id, s.to_owned())).collect();
+    defer(owner, move || {
+        let id = track(owner, &labels, pos);
+        if id != 0 {
+            access(|a| chosen(a, id));
+        }
+    });
+}
+fn track(owner: HWND, items: &[(usize, String)], pos: POINT) -> usize {
     // SAFETY: The menu is populated synchronously and destroyed once the
     // modal tracking loop returns. String buffers are copied by the system.
     unsafe {
@@ -143,7 +157,7 @@ pub fn popup(owner: HWND, items: &[(usize, &str)], pos: POINT) -> usize {
         if menu.is_null() {
             return 0;
         }
-        for &(id, label) in items {
+        for &(id, ref label) in items {
             AppendMenuW(
                 menu,
                 if id == 0 { MF_SEPARATOR } else { MF_STRING },
@@ -176,14 +190,20 @@ pub fn anchor(w: HWND) -> POINT {
     }
 }
 pub fn message(owner: HWND, text: &str) {
+    let text = wide(text);
     // SAFETY: The modal dialog copies text during the call.
-    unsafe {
+    let show = move || unsafe {
         MessageBoxW(
             owner,
-            wide(text).as_ptr(),
+            text.as_ptr(),
             wide(PRODUCT).as_ptr(),
             MB_OK | MB_ICONINFORMATION,
         );
+    };
+    if owner.is_null() {
+        show()
+    } else {
+        defer(owner, show)
     }
 }
 pub fn browse(owner: HWND) -> Option<PathBuf> {
@@ -222,5 +242,41 @@ pub fn drop_path(h: HDROP) -> Option<PathBuf> {
         let len = DragQueryFileW(h, 0, name.as_mut_ptr(), n + 1);
         DragFinish(h);
         (len > 0).then(|| PathBuf::from(OsString::from_wide(&name[..len as usize])))
+    }
+}
+/// Expand only an unmodified launch window. Respect manually resized windows
+/// and keep the result within the work area of the current monitor.
+pub fn expand_start(w: HWND, width: i32, height: i32, dpi: u32) {
+    let mut r = RECT::default();
+    let mut m = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Fixed Win32 out parameters and an application-owned top-level window.
+    unsafe {
+        if GetWindowRect(w, &mut r) == 0
+            || IsZoomed(w) != 0
+            || r.right - r.left != width
+            || r.bottom - r.top != height
+        {
+            return;
+        }
+        if GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut m) == 0 {
+            return;
+        }
+        let a = m.rcWork;
+        let wide = (dpi as i32 * 1100 / 96).min(a.right - a.left);
+        let high = (dpi as i32 * 710 / 96).min(a.bottom - a.top);
+        let x = ((r.left + r.right - wide) / 2).clamp(a.left, a.right - wide);
+        let y = ((r.top + r.bottom - high) / 2).clamp(a.top, a.bottom - high);
+        SetWindowPos(
+            w,
+            null_mut(),
+            x,
+            y,
+            wide,
+            high,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        );
     }
 }

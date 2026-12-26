@@ -14,6 +14,7 @@ pub enum ChangeKind {
     Shrank,
     Reassigned,
     Replaced,
+    SameSize,
     Unknown,
 }
 
@@ -26,6 +27,7 @@ impl ChangeKind {
             Self::Shrank => "Geschrumpft",
             Self::Reassigned => "Link neu zugeordnet",
             Self::Replaced => "Ersetzt",
+            Self::SameSize => "Gleich groß",
             Self::Unknown => "Unklar",
         }
     }
@@ -92,6 +94,7 @@ fn compatible(before: &Index, now: &Index) -> io::Result<()> {
 struct Side<'a> {
     index: &'a Index,
     gaps: Vec<bool>,
+    current_files: bool,
 }
 
 impl<'a> Side<'a> {
@@ -112,7 +115,11 @@ impl<'a> Side<'a> {
                 gaps[n.parent as usize] = true;
             }
         }
-        Ok(Self { index, gaps })
+        Ok(Self {
+            index,
+            gaps,
+            current_files: false,
+        })
     }
 
     fn missing(&self, id: Option<u32>) -> bool {
@@ -165,13 +172,17 @@ fn append(
     };
     let a = before.map(|id| old.index.node(id));
     let b = now.map(|id| new.index.node(id));
+    if new.current_files && b.is_none_or(Node::is_dir) {
+        return Ok(());
+    }
     if !uncertain && !old.missing(before) && !new.missing(now) {
         let bytes = |n: &Node| i128::from(n.value(metric));
         let delta = b.map_or(0, bytes) - a.map_or(0, bytes);
-        let Some(kind) = classify(a, b, metric, &row, delta) else {
-            return Ok(());
+        row.kind = match classify(a, b, metric, &row, delta) {
+            Some(kind) => kind,
+            None if new.current_files => ChangeKind::SameSize,
+            None => return Ok(()),
         };
-        row.kind = kind;
         row.delta = Some(delta);
     }
     out.try_reserve(1).map_err(no_memory)?;
@@ -188,10 +199,20 @@ pub fn compare(
     metric: Metric,
     cancel: &AtomicBool,
 ) -> io::Result<Vec<Change>> {
+    compare_view(before, now, metric, cancel, false)
+}
+pub(crate) fn compare_view(
+    before: &Index,
+    now: &Index,
+    metric: Metric,
+    cancel: &AtomicBool,
+    current_files: bool,
+) -> io::Result<Vec<Change>> {
     check(cancel)?;
     compatible(before, now)?;
     let old = Side::new(before, metric, cancel)?;
-    let new = Side::new(now, metric, cancel)?;
+    let mut new = Side::new(now, metric, cancel)?;
+    new.current_files = current_files;
     let mut pending = vec![(0u32, 0u32)];
     let mut out = Vec::new();
     append(&mut out, &old, &new, Some(0), Some(0), false, metric)?;
@@ -226,7 +247,13 @@ pub fn compare(
             }
         }
         // Every missing subtree inherits its enclosing directory's status.
-        for x in names.into_values().filter(|x| *x != 0) {
+        if current_files {
+            continue;
+        }
+        for x in before
+            .children(a)
+            .filter(|&x| names.get(before.name(x)) == Some(&x))
+        {
             for id in std::iter::once(x).chain(before.descendants(x)) {
                 check(cancel)?;
                 append(&mut out, &old, &new, Some(id), None, new_gap, metric)?;

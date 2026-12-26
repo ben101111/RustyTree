@@ -69,7 +69,9 @@ pub struct View {
     pub sort: Column,
     pub desc: bool,
     pub metric: Metric,
-    pub selected: Vec<u32>,
+    pub selected: Vec<u64>,
+    pub select_all: bool,
+    pub today: bool,
     pub top: i32,
     pub filter: String,
 }
@@ -83,6 +85,8 @@ impl Default for View {
             desc: true,
             metric: Metric::Unique,
             selected: vec![],
+            select_all: false,
+            today: false,
             top: 0,
             filter: String::new(),
         }
@@ -103,6 +107,20 @@ pub struct ResultSet {
     pub partial: bool,
     pub lens: Vec<lens::Level>,
     pub tiles: Vec<lens::Tile>,
+}
+impl ResultSet {
+    /// Persistent row key, also across comparisons with different metrics.
+    /// Removed paths and current paths occupy disjoint key spaces.
+    pub fn identity(&self, key: u32) -> u64 {
+        if let Some(ch) = self.changes.get(key as usize) {
+            ch.now.map_or_else(
+                || (1u64 << 32) | u64::from(ch.before.unwrap_or(0)),
+                u64::from,
+            )
+        } else {
+            u64::from(key)
+        }
+    }
 }
 
 fn extension_slice(name: &[u16]) -> &[u16] {
@@ -339,7 +357,11 @@ pub fn project(
 ) -> Result<ResultSet, String> {
     check(cancel)?;
     let mut r = ResultSet {
-        lens: lens::levels(index, v.focus, v.metric),
+        lens: if matches!(v.mode, Mode::Changes | Mode::Problems) {
+            vec![]
+        } else {
+            lens::levels(index, v.focus, v.metric)
+        },
         ..Default::default()
     };
     let dir = index.node(v.focus);
@@ -441,10 +463,16 @@ pub fn project(
                     j
                 };
                 let group = &mut r.groups[part as usize];
-                group.bytes = group.bytes.saturating_add(n.value(v.metric));
+                group.bytes = group
+                    .bytes
+                    .checked_add(n.value(v.metric))
+                    .ok_or("Summenüberlauf in Dateigruppe")?;
                 group.count += 1;
                 group.incomplete |= n.incomplete() || !n.known(v.metric);
-                r.total = r.total.saturating_add(n.value(v.metric));
+                r.total = r
+                    .total
+                    .checked_add(n.value(v.metric))
+                    .ok_or("Summenüberlauf in der Dateisumme")?;
             }
             r.partial = dir.incomplete();
             order(
@@ -496,8 +524,8 @@ pub fn project(
         }
         Mode::Changes => {
             let before = before.ok_or("Kein älterer Bestand geladen")?;
-            r.changes =
-                archive::compare(before, index, v.metric, cancel).map_err(|e| e.to_string())?;
+            r.changes = archive::compare_view(before, index, v.metric, cancel, v.today)
+                .map_err(|e| e.to_string())?;
             for pos in 0..r.changes.len() {
                 push(pos as u32);
             }
@@ -541,14 +569,26 @@ pub fn project(
             if matched[n.parent as usize] {
                 matched[i] = true
             } else if matched[i] {
-                r.total = r.total.saturating_add(n.value(v.metric));
+                if n.overflowed() {
+                    return Err("Summenüberlauf im gewählten Ordner".into());
+                }
+                r.total = r
+                    .total
+                    .checked_add(n.value(v.metric))
+                    .ok_or("Summenüberlauf in der Treffermenge")?;
                 r.partial |= n.incomplete();
             }
         }
     } else {
         for row in &r.rows {
             let n = index.node(row.key);
-            r.total = r.total.saturating_add(n.value(v.metric));
+            if n.overflowed() {
+                return Err("Summenüberlauf im gewählten Ordner".into());
+            }
+            r.total = r
+                .total
+                .checked_add(n.value(v.metric))
+                .ok_or("Summenüberlauf in der Treffermenge")?;
             r.partial |= n.incomplete() || !n.known(v.metric);
         }
     }

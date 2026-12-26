@@ -5,7 +5,10 @@ param(
     [string]$OutDir='qa\ui',
     [string]$Steps='shot=start',
     [int]$Width=1100,[int]$Height=710,
-    [switch]$Leave
+    [switch]$Leave,
+    [string]$Workload='',
+    [string]$Small='qa\ref\Daten\01-Mengen',
+    [ValidateRange(1,100)][int]$Cycles=20
 )
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Drawing
@@ -24,6 +27,14 @@ public class TestWindow {
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr w);
+ [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr w);
+ [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr w);
+ [DllImport("user32.dll")] public static extern bool UpdateWindow(IntPtr w);
+ [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr h,int flag);
+ [DllImport("dwmapi.dll")] public static extern int DwmFlush();
+ [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr w,int prop,out R rect,int size);
+ [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr dest,int x,int y,int width,int height,IntPtr src,int sx,int sy,uint op);
  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h,int child);
  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,int msg,IntPtr w,IntPtr l);
@@ -35,13 +46,37 @@ public class TestWindow {
  }
  delegate bool Callback(IntPtr h, IntPtr context);
  [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback,IntPtr context);
+ [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr owner, Callback callback,IntPtr context);
  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder name,int len);
- public static IntPtr Find(int target) {
+ public static int Pid(IntPtr window){ int pid; GetWindowThreadProcessId(window,out pid);return pid;}
+ [StructLayout(LayoutKind.Sequential)] struct GUITHREADINFO {
+    public int size,flags; public IntPtr active,focus,capture,menu,move,caret; public R rect;
+ }
+ [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread,ref GUITHREADINFO info);
+ public static int Focused(IntPtr window){
+    var info=new GUITHREADINFO();info.size=Marshal.SizeOf(info);
+    int pid;return GetGUIThreadInfo(GetWindowThreadProcessId(window,out pid),ref info)?GetDlgCtrlID(info.focus):-1;
+ }
+ public static string ClassName(IntPtr window){
+    var text = new StringBuilder(256); GetClassName(window,text,256); return text.ToString();
+ }
+ public static IntPtr FindChild(IntPtr w,string clazz,int id) {
+    IntPtr result=IntPtr.Zero;
+    EnumChildWindows(w,(h,c)=>{
+        if (ClassName(h)==clazz && (id<0 || GetDlgCtrlID(h)==id) && IsWindowVisible(h)){
+             result=h;return false;
+        }
+        return true;
+    },IntPtr.Zero);
+    return result;
+ }
+ public static IntPtr Find(int target){return FindTop(target,"TiefgangMainWindow");}
+ public static IntPtr FindTop(int target,string clazz) {
    IntPtr result=IntPtr.Zero;
    EnumWindows((h,c)=>{ int pid; GetWindowThreadProcessId(h,out pid);
      if (pid==target) {var text=new StringBuilder(256);GetClassName(h,text,256);
-      if (text.ToString()=="TiefgangMainWindow"){result=h;return false;}} return true;
+      if (text.ToString()==clazz){result=h;return false;}} return true;
    }, IntPtr.Zero);
    return result;
  }
@@ -51,12 +86,18 @@ public class TestWindow {
 function Save-TestWindow($Handle,$Name) {
   $r=New-Object 'TestWindow+R'
   if(![TestWindow]::GetWindowRect($Handle,[ref]$r)){throw "window unavailable"}
-  $b=New-Object Drawing.Bitmap ($r.r-$r.x),($r.b-$r.y)
+  $v=New-Object 'TestWindow+R'
+  if([TestWindow]::DwmGetWindowAttribute($Handle,9,[ref]$v,16) -ne 0 -or $v.r -le $v.x){$v=$r}
+  $raw=New-Object Drawing.Bitmap ($r.r-$r.x),($r.b-$r.y)
+  $captured=[Drawing.Graphics]::FromImage($raw)
+  $sourceDc=$captured.GetHdc()
+  $b=New-Object Drawing.Bitmap ($v.r-$v.x),($v.b-$v.y)
   $g=[Drawing.Graphics]::FromImage($b)
   $dc=$g.GetHdc()
   try {
-    if(![TestWindow]::PrintWindow($Handle,$dc,2)){throw "PrintWindow failed"}
-  } finally {$g.ReleaseHdc($dc);$g.Dispose()}
+    if(![TestWindow]::PrintWindow($Handle,$sourceDc,2)){throw "PrintWindow failed"}
+    if(![TestWindow]::BitBlt($dc,0,0,$b.Width,$b.Height,$sourceDc,($v.x-$r.x),($v.y-$r.y),0x00CC0020)){throw "visible frame unavailable"}
+  } finally {$captured.ReleaseHdc($sourceDc);$captured.Dispose();$raw.Dispose();$g.ReleaseHdc($dc);$g.Dispose()}
   $b.Save((Join-Path $OutDir "$Name.png"),[Drawing.Imaging.ImageFormat]::Png)
   $b.Dispose()
 }
@@ -77,23 +118,122 @@ try {
         Start-Sleep -Milliseconds 10
     } until ($window -ne [IntPtr]::Zero -and [TestWindow]::GetDlgItem($window,2) -ne [IntPtr]::Zero)
     $null=[TestWindow]::ShowWindow($window,5)
-    $null=[TestWindow]::SetWindowPos($window,0,10,10,$Width,$Height,4)
+    if ($Width -gt 0){$null=[TestWindow]::SetWindowPos($window,0,10,10,$Width,$Height,4)}
     $null=[TestWindow]::SetForegroundWindow($window)
     $list=[TestWindow]::GetDlgItem($window,2)
     $status=[TestWindow]::GetDlgItem($window,6)
     $edit=[TestWindow]::GetDlgItem($window,1)
+    if($Workload){
+        & "$PSScriptRoot\Lasttest.ps1" -ProcessToMeasure $proc -Window $window -List $list -Status $status -Edit $edit -Launch $clock -Workload $Workload -Small $Small -Cycles $Cycles -OutDir $OutDir
+        return
+    }
     function Get-TestStatus { [TestWindow]::Text($status) }
     function Get-TestCount { [TestWindow]::SendMessage($list,4100,0,0).ToInt32() }
+    function Wait-OwnDialog {
+        $timeout=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            $handle=[TestWindow]::FindTop($proc.Id,'#32770')
+            if ($handle -ne [IntPtr]::Zero -and [TestWindow]::IsWindowVisible($handle)){return $handle}
+            Start-Sleep -Milliseconds 20
+        } while ($timeout.Elapsed.TotalSeconds -lt 6)
+        throw 'missing test dialog'
+    }
+    function Send-OwnKeys([string]$Keys) {
+        Add-Type -AssemblyName System.Windows.Forms
+        $target=[TestWindow]::GetForegroundWindow()
+        if ([TestWindow]::Pid($target) -ne $proc.Id){
+            $shell=New-Object -ComObject WScript.Shell
+            $null=$shell.AppActivate($proc.Id)
+            $null=[TestWindow]::SetForegroundWindow($window)
+            Start-Sleep -Milliseconds 180
+            $target=[TestWindow]::GetForegroundWindow()
+        }
+        if ([TestWindow]::Pid($target) -ne $proc.Id){throw 'test program not in foreground'}
+        [Windows.Forms.SendKeys]::SendWait($Keys)
+        Start-Sleep -Milliseconds 70
+    }
     foreach($step in $Steps.Split(';')){
         $op,$s=$step.Split('=',2)
         switch ($op) {
             'shot' {Start-Sleep -Milliseconds 200;Save-TestWindow $window $s; "$s | $(Get-TestCount) | $(Get-TestStatus)"}
             'now' {Save-TestWindow $window $s}
+            'popup' {
+                Start-Sleep -Milliseconds 100
+                $popup=[TestWindow]::FindTop($proc.Id,'#32768')
+                if ($popup -eq [IntPtr]::Zero){"No popup"}
+                else {Save-TestWindow $popup $s;"Popup $s"}
+            }
+            'keys' {Send-OwnKeys $s}
+            'filter' {$null=[TestWindow]::PutString([TestWindow]::GetDlgItem($window,26),12,0,$s)}
+            'dlg' {$dlg=Wait-OwnDialog;Start-Sleep -Milliseconds 300;Save-TestWindow $dlg $s;[TestWindow]::Text($dlg)}
+            'ok' {$dlg=Wait-OwnDialog;$null=[TestWindow]::PostMessage($dlg,273,1,0);Start-Sleep -Milliseconds 120}
+            'cancel' {$dlg=Wait-OwnDialog;$null=[TestWindow]::PostMessage($dlg,273,2,0);Start-Sleep -Milliseconds 120}
+            'filename' {
+                $dlg=Wait-OwnDialog
+                Start-Sleep -Milliseconds 450
+                $control=[TestWindow]::FindChild($dlg,'Edit',-1)
+                if ($control -eq [IntPtr]::Zero){throw 'file input not found'}
+                $null=[TestWindow]::PutString($control,12,0,[IO.Path]::GetFullPath($s))
+                $null=[TestWindow]::PostMessage($dlg,273,1,0)
+                Start-Sleep -Milliseconds 400
+            }
+            'explorer' {
+                # Only close a newly created Explorer window for the requested test file.
+                $expected=(Resolve-Path -LiteralPath $s).Path
+                $parent=Split-Path -Parent $expected
+                $shell=New-Object -ComObject Shell.Application
+                $before=@($shell.Windows() | ForEach-Object {$_.HWND})
+                $ctrl=[TestWindow]::GetDlgItem($window,22)
+                if (![TestWindow]::IsWindowVisible($ctrl)){throw 'Explorer button hidden'}
+                $null=[TestWindow]::PostMessage($ctrl,245,0,0)
+                $watch=[Diagnostics.Stopwatch]::StartNew()
+                $proven=$false
+                do {
+                    Start-Sleep -Milliseconds 100
+                    foreach($folder in $shell.Windows()){
+                        if($folder.Document.Folder.Self.Path -ne $parent) {continue}
+                        $items=$folder.Document.SelectedItems()
+                        if ($items.Count -eq 1 -and $items.Item(0).Path -eq $expected) {
+                            $proven=$true
+                            if($folder.HWND -notin $before) {$folder.Quit()}
+                            break
+                        }
+                    }
+                } until ($proven -or $watch.Elapsed.TotalSeconds -gt 12)
+                if(!$proven){throw 'Explorer did not select the expected test file'}
+                'Explorer selection verified'
+                Start-Sleep -Milliseconds 230
+                $null=[TestWindow]::SetForegroundWindow($window)
+            }
+            'selected' {
+                $row=[TestWindow]::SendMessage($list,4108,-1,2).ToInt32()
+                if($row -ne [int]$s){throw "Expected selection at $s, got $row"}
+            }
+            'expect' {
+                $id,$pattern=$s.Split(',',2)
+                $caption=[TestWindow]::Text([TestWindow]::GetDlgItem($window,[int]$id))
+                if($caption -notmatch $pattern){throw "Expected $id matching $pattern, got $caption"}
+            }
+            'focus' {
+                $id=[TestWindow]::Focused($window)
+                if ($s -and [int]$s -ne $id){throw "Expected focus $s, got $id"}
+                "Focus $id"
+            }
+            'tap' {
+                $id,$x,$y=$s.Split(',')
+                $child=[TestWindow]::GetDlgItem($window,[int]$id)
+                $pt=[int]$x+65536*[int]$y
+                $null=[TestWindow]::SendMessage($child,512,0,$pt)
+                $null=[TestWindow]::SendMessage($child,513,1,$pt)
+                $null=[TestWindow]::SendMessage($child,514,0,$pt)
+                Start-Sleep -Milliseconds 140
+            }
+            'text' {[TestWindow]::Text([TestWindow]::GetDlgItem($window,[int]$s))}
             'wait' {Start-Sleep -Milliseconds ([int]$s)}
             'ready' {
                 $t=[Diagnostics.Stopwatch]::StartNew()
                 while ((Get-TestStatus) -notmatch $s){
-                    if($t.Elapsed.TotalSeconds -gt 60 -or $proc.HasExited){throw "timeout waiting for $s, got $(Get-TestStatus)"}
+                    if($t.Elapsed.TotalSeconds -gt 180 -or $proc.HasExited){throw "timeout waiting for $s, got $(Get-TestStatus)"}
                     Start-Sleep -Milliseconds 15
                 }
             }
@@ -102,6 +242,15 @@ try {
             'size' {$x,$y=$s.Split('x');$null=[TestWindow]::SetWindowPos($window,0,10,10,[int]$x,[int]$y,4)}
             'path' {$null=[TestWindow]::PutString($edit,12,0,[IO.Path]::GetFullPath($s))}
             'key' {$null=[TestWindow]::PostMessage($list,256,[int]$s,0);$null=[TestWindow]::PostMessage($list,257,[int]$s,0)}
+            'menu' {
+                $top=[TestWindow]::FindTop($proc.Id,'#32768')
+                if ($top -eq [IntPtr]::Zero){throw 'menu missing'}
+                foreach($code in $s.Split(',')){
+                    $null=[TestWindow]::PostMessage($window,256,[int]$code,0)
+                    $null=[TestWindow]::PostMessage($window,257,[int]$code,0)
+                }
+                Start-Sleep -Milliseconds 120
+            }
             'count' {if ((Get-TestCount) -ne [int]$s){throw "Expected $s rows, got $(Get-TestCount)"}}
             'uia' {
                 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes

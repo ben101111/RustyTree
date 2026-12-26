@@ -687,3 +687,55 @@ fn buffered_snapshot_round_trip() {
         );
     }
 }
+#[test]
+fn today_includes_large_unchanged_files_and_retains_keys() {
+    use tiefgang::query::{Column, Mode, View, project};
+    let mut old = collection();
+    let mut new = collection();
+    for index in [&mut old, &mut new] {
+        index.push(0, file("Konstant.iso", 2, 3_000 * MIB)).unwrap();
+    }
+    old.push(0, file("Verloren A", 3, 10)).unwrap();
+    old.push(0, file("Verloren B", 4, 10)).unwrap();
+    old.push(0, file("Wachstum", 5, 1)).unwrap();
+    new.push(0, file("Wachstum", 5, 4096)).unwrap();
+    old.finish();
+    new.finish();
+    let mut view = View {
+        mode: Mode::Changes,
+        metric: Metric::Logical,
+        sort: Column::Delta,
+        ..Default::default()
+    };
+    let diff = project(&new, &view, Some(&old), &GO).unwrap();
+    let id = |r: &tiefgang::query::ResultSet, previous| {
+        r.identity(
+            r.changes
+                .iter()
+                .position(|c| c.before == Some(previous))
+                .unwrap() as u32,
+        )
+    };
+    let id_a = id(&diff, 2);
+    let id_b = id(&diff, 3);
+    assert_ne!(id_a, id_b);
+    assert_ne!(id_a, id(&diff, 4));
+    assert!(!diff.changes.iter().any(|c| c.now == Some(1)));
+    for metric in [Metric::Unique, Metric::Allocated, Metric::Logical] {
+        view.metric = metric;
+        view.sort = Column::Value;
+        let sorted = project(&new, &view, Some(&old), &GO).unwrap();
+        assert_eq!(id(&sorted, 2), id_a);
+        assert_eq!(id(&sorted, 3), id_b);
+        view.today = true;
+        let today = project(&new, &view, Some(&old), &GO).unwrap();
+        assert_eq!(today.rows.len(), 2);
+        let big = today.changes[today.rows[0].key as usize];
+        assert_eq!(
+            (big.now, big.kind, big.delta),
+            (Some(1), ChangeKind::SameSize, Some(0))
+        );
+        assert!(today.changes.iter().all(|c| c.now.is_some()));
+        view.today = false;
+    }
+}

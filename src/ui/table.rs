@@ -87,10 +87,13 @@ impl App {
             } else {
                 add(TAB_EXTRA, 32);
             }
-            let mut edge = width - outer - icon;
-            place(self.ctl(LENS_MODE), edge, top, icon, h);
-            visible.push(LENS_MODE);
-            edge -= gap;
+            let mut edge = width - outer;
+            if !matches!(mode, Mode::Changes | Mode::Problems) && !self.result.lens.is_empty() {
+                edge -= icon;
+                place(self.ctl(LENS_MODE), edge, top, icon, h);
+                visible.push(LENS_MODE);
+                edge -= gap;
+            }
             if *mode != Mode::Changes {
                 let id = if explorer { EXPLORE } else { FOLLOW };
                 let w = if edge - x >= self.px(179) {
@@ -125,25 +128,37 @@ impl App {
                 && self.panel.lens != 2
                 && !self.result.lens.is_empty()
             {
-                let rows = if self.panel.lens == 0 {
+                let reserve = if *mode == Mode::Map {
+                    self.px(228)
+                } else if self.finding {
+                    self.px(169)
+                } else {
+                    self.px(133)
+                };
+                let rows = if self.panel.lens == 0 && top + self.px(90) + reserve < area.bottom {
                     self.result.lens.len() as i32
                 } else {
                     1
                 };
                 let height = self.px(rows * 26 + 12);
-                if top + height + self.px(110) < area.bottom {
+                if top + height + reserve < area.bottom {
                     place(self.ctl(LENS), 0, top, width, height);
                     visible.push(LENS);
                     top += height;
                 }
             }
             if *mode == Mode::Map {
-                let height = ((area.bottom - top - h) * 46 / 100).max(1);
+                let remain = area.bottom - top - h;
+                let height = (remain * 46 / 100)
+                    .min(remain - self.px(123))
+                    .max(self.px(36));
                 place(self.ctl(MAP_AREA), 0, top, width, height);
                 visible.push(MAP_AREA);
                 top += height;
             }
-            if let Some(text) = self.context_label() {
+            if let Some(text) = self.context_label()
+                && top + self.px(143) < area.bottom
+            {
                 caption(self.ctl(CAPTION), &text);
                 place(self.ctl(CAPTION), 0, top, width, self.px(25));
                 visible.push(CAPTION);
@@ -229,6 +244,16 @@ impl App {
         }
         if columns != self.columns {
             self.set_columns(columns);
+        } else {
+            for (i, &(col, _)) in self.columns.iter().enumerate() {
+                let mut text = wide(self.header_title(col));
+                let column = LVCOLUMNW {
+                    mask: LVCF_TEXT,
+                    pszText: text.as_mut_ptr(),
+                    ..Default::default()
+                };
+                send(self.list(), LVM_SETCOLUMNW, i, (&raw const column) as isize);
+            }
         }
         self.update_panels();
         invalidate(self.window);
@@ -257,6 +282,18 @@ impl App {
             Files => "Dateien",
             Dirs => "Ordner",
             Modified => "Geändert (UTC)",
+            Path if matches!(
+                self.view.mode,
+                Mode::Tree
+                    | Mode::Map
+                    | Mode::Changes
+                    | Mode::Problems
+                    | Mode::More(_)
+                    | Mode::Direct
+            ) =>
+            {
+                "Vollständiger Pfad"
+            }
             Path => "Speicherort",
             Logical => "Größe",
             Allocated => "Belegt",
@@ -274,6 +311,13 @@ impl App {
             Change => "Änderung",
         }
     }
+    pub fn header_title(&self, col: Column) -> String {
+        let mut s = self.title(col).to_string();
+        if col == self.view.sort && !self.home && !self.scanning {
+            s.push_str(if self.view.desc { "  ↓" } else { "  ↑" });
+        }
+        s
+    }
     pub fn set_columns(&mut self, columns: Vec<(Column, i32)>) {
         let w = self.list();
         send(w, WM_SETREDRAW, 0, 0);
@@ -282,11 +326,7 @@ impl App {
         }
         self.columns = columns;
         for (i, &(col, width)) in self.columns.iter().enumerate() {
-            let mut s = self.title(col).to_string();
-            if col == self.view.sort && !self.home && !self.scanning {
-                s.push_str(if self.view.desc { "  ↓" } else { "  ↑" });
-            }
-            let mut text = wide(s);
+            let mut text = wide(self.header_title(col));
             let format = match col {
                 Name | Path | System | Cause | Change | Type => LVCFMT_LEFT,
                 _ => LVCFMT_RIGHT,
@@ -347,9 +387,11 @@ impl App {
             };
             return match col {
                 Name => p.name.clone(),
-                Value => size(p.logical),
+                Value if p.overflow => "—".into(),
+                Value => format!("{}{}", size(p.logical), if p.partial { " *" } else { "" }),
                 Files => number(p.files as u64),
                 Modified => date(p.modified),
+                Share if p.overflow || self.progress.overflow => "—".into(),
                 Share => share(p.logical, self.progress.logical),
                 _ => String::new(),
             };
@@ -391,7 +433,13 @@ impl App {
             };
             let amount = |idx: &Index, id: Option<u32>| {
                 id.filter(|&k| idx.node(k).known(self.view.metric))
-                    .map_or("—".into(), |k| size(idx.node(k).value(self.view.metric)))
+                    .map_or("—".into(), |k| {
+                        format!(
+                            "{}{}",
+                            size(idx.node(k).value(self.view.metric)),
+                            if idx.node(k).incomplete() { " *" } else { "" }
+                        )
+                    })
             };
             return match col {
                 Name => idx.title(key),
@@ -431,8 +479,11 @@ impl App {
         match col {
             Name => {
                 let mut s = i.title(id);
-                if n.owner != id {
+                if n.owner != id || n.links > 1 {
                     s.push_str("  ·  Hardlink");
+                    if n.owner != id && self.view.metric == Metric::Unique {
+                        s.push_str(&format!("  ·  {} Größe", measure(Metric::Logical)));
+                    }
                 }
                 if !i.kind(id).is_empty() {
                     s.push_str("  ·  ");
@@ -454,9 +505,16 @@ impl App {
             Files => number(n.files as u64),
             Dirs => number(n.dirs as u64),
             Modified => date(n.modified),
+            Path if matches!(
+                self.view.mode,
+                Mode::Tree | Mode::Map | Mode::More(_) | Mode::Direct
+            ) =>
+            {
+                i.path(id).display().to_string()
+            }
             Path => i.path(n.parent).display().to_string(),
             Share => {
-                if n.known(self.view.metric) {
+                if n.known(self.view.metric) && i.node(n.parent).known(self.view.metric) {
                     share(
                         n.value(self.view.metric),
                         i.node(n.parent).value(self.view.metric),
@@ -497,6 +555,8 @@ impl App {
             if let Some(d) = self.disks.get(row) {
                 caption(self.ctl(super::PATH), &d.root);
             }
+        } else if !self.scanning && self.view.mode.grouped() {
+            self.open(Some(row));
         } else if !self.scanning
             && self.view.mode == Mode::Tree
             && let Some(r) = self.result.rows.get(row)

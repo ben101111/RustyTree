@@ -79,6 +79,31 @@ pub fn run(root: &Path, runs: usize) -> io::Result<()> {
                     "Falsche Ergebnismenge bei {name}"
                 )));
             }
+            // Validate every adjacent pair outside the timing interval.
+            if view.mode == Mode::Largest {
+                let suffix = |key| idx.title(key).rsplit_once('.').unwrap().1.to_lowercase();
+                for rows in result.rows.windows(2) {
+                    let (a, b) = (rows[0].key, rows[1].key);
+                    let (x, y) = (idx.node(a), idx.node(b));
+                    let valid = match sort {
+                        Column::Name => idx.name(a) >= idx.name(b),
+                        Column::Value => x.logical >= y.logical,
+                        Column::Share => {
+                            let lhs =
+                                u128::from(x.logical) * u128::from(idx.node(y.parent).logical);
+                            let rhs =
+                                u128::from(y.logical) * u128::from(idx.node(x.parent).logical);
+                            lhs >= rhs
+                        }
+                        Column::Type => suffix(a) >= suffix(b),
+                        Column::Path => idx.path(a) >= idx.path(b),
+                        _ => unreachable!(),
+                    };
+                    if !valid {
+                        return Err(io::Error::other(format!("Falsche Sortierung bei {name}")));
+                    }
+                }
+            }
             println!("{name};{pass};{ms:.3};{hits};{expected};{files}");
         }
     }

@@ -197,6 +197,7 @@ impl App {
             Mode::Links(_)=>"Bekannte Namen derselben Datei".into(),
             Mode::Search=>format!("Suche in {root}    ·    {} Treffer    ·    {}{}",number(self.count() as u64),bytes(self.result.total,self.exact),if self.result.partial{" *"}else{""}),
             Mode::Problems=>format!("Hinweise für {root}    ·    Doppelklick zeigt die Auswirkung"),
+            Mode::Changes if self.view.today=>format!("Alle aktuellen Dateien    ·    auch bei unveränderter Größe    ·    {} Treffer",number(self.count() as u64)),
             Mode::Changes=>format!("{}   →   {}   UTC     ·     Aktuell minus vorher    ·    {} Änderungen",
                 date(self.comparison.as_ref()?.ended),date(i.ended),self.count()),
             Mode::Map=>"Fläche nach aktiver Größe    ·    Klick markiert    ·    Erneut klicken oder Enter öffnet    ·    Alt+Oben zoomt heraus".into(),
@@ -348,7 +349,7 @@ impl App {
                 .min(r.right * 2 / 5);
         let total = index.node(0).value(self.view.metric);
         self.panel.spots.retain(|(id, _, _)| *id != LENS);
-        let start = if self.panel.lens == 0 {
+        let start = if self.panel.lens == 0 && r.bottom >= self.px(56) {
             0
         } else {
             self.result.lens.len().saturating_sub(1)

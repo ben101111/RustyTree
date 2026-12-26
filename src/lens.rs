@@ -47,6 +47,9 @@ pub struct Level {
 }
 
 pub fn levels(index: &Index, focus: u32, metric: Metric) -> Vec<Level> {
+    if !index.node(0).known(metric) {
+        return Vec::new();
+    }
     let chain = index.ancestors(focus);
     let mut result = Vec::new();
     for pos in chain.len().saturating_sub(3)..chain.len() {
@@ -166,7 +169,7 @@ pub struct Tile {
 /// the exact area fraction independent of device pixels and window size.
 pub fn treemap(index: &Index, dir: u32, metric: Metric) -> Vec<Tile> {
     let total = index.node(dir).value(metric);
-    if total == 0 {
+    if total == 0 || !index.node(dir).known(metric) {
         return Vec::new();
     }
     let mut members = Vec::new();

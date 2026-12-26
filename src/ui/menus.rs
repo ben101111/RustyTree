@@ -1,22 +1,31 @@
 use super::*;
 impl App {
+    fn file_key(&self, k: u32) -> Option<u32> {
+        match self.view.mode {
+            Mode::Problems => self
+                .index
+                .as_ref()?
+                .problems
+                .get(k as usize)
+                .map(|p| p.node),
+            Mode::Changes => self.result.changes.get(k as usize)?.now,
+            Mode::Types | Mode::Age => None,
+            _ => Some(k),
+        }
+    }
+    pub fn first_key(&self) -> Option<u32> {
+        if self.scanning || self.home {
+            return None;
+        }
+        self.file_key(self.result.rows.get(self.first_selected()?)?.key)
+    }
     pub fn file_keys(&self) -> Vec<u32> {
         if self.scanning || self.home {
             return vec![];
         }
         self.selected_keys()
             .into_iter()
-            .filter_map(|k| match self.view.mode {
-                Mode::Problems => self
-                    .index
-                    .as_ref()?
-                    .problems
-                    .get(k as usize)
-                    .map(|p| p.node),
-                Mode::Changes => self.result.changes.get(k as usize)?.now,
-                Mode::Types | Mode::Age => None,
-                _ => Some(k),
-            })
+            .filter_map(|k| self.file_key(k))
             .collect()
     }
     pub fn context(&mut self, mut pos: POINT) {
@@ -40,9 +49,8 @@ impl App {
         let Some(index) = self.index.as_ref() else {
             return;
         };
-        let keys = self.file_keys();
         let mut m = Vec::new();
-        if let Some(&id) = keys.first() {
+        if let Some(id) = self.first_key() {
             m.push((FILE_INFO, "Eintragsdetails"));
             if self.view.mode != Mode::Tree {
                 m.push((SHOW_TREE, "Im Baum zeigen"))
@@ -60,15 +68,18 @@ impl App {
                 m.push((RECHECK, "Erneut einlesen\tUmschalt+F5"));
             }
         }
-        m.extend([
-            (EXPORT, "Exportieren …"),
-            (COLUMNS, "Spalten …"),
-            (DETAILS, "Scandetails"),
-        ]);
-        let id = popup(self.window, &m, pos);
-        if id != 0 {
-            self.act(id)
+        if self.view.mode == Mode::Changes
+            && self.first_key().is_none()
+            && self.first_selected().is_some()
+        {
+            m.push((COPY, "Pfad kopieren\tStrg+C"));
         }
+        m.push((EXPORT, "Exportieren …"));
+        if self.view.mode.individual() {
+            m.push((COLUMNS, "Spalten …"));
+        }
+        m.push((DETAILS, "Scandetails"));
+        popup(self.window, &m, pos, App::act);
     }
     pub fn main_menu(&mut self) {
         let mut m = vec![
@@ -101,26 +112,28 @@ impl App {
                 if self.view.mode.individual() {
                     m.push((SELECT, "Auswahl prüfen\tStrg+P"));
                 }
-                m.extend([
-                    (0, ""),
-                    (COLUMNS, "Spalten …"),
-                    (LENS_MODE, "Pfadlupe umschalten"),
-                    (
-                        EXACT,
-                        if self.exact {
-                            "IEC-Einheiten"
-                        } else {
-                            "Exakte Bytes"
-                        },
-                    ),
-                ]);
+                m.push((0, ""));
+                if self.view.mode == Mode::Changes {
+                    m.extend([(UPDATES, "Größtes Wachstum"), (TODAY, "Heute am größten")]);
+                }
+                if self.view.mode.individual() {
+                    m.push((COLUMNS, "Spalten …"));
+                }
+                if !self.result.lens.is_empty() {
+                    m.push((LENS_MODE, "Pfadlupe umschalten"));
+                }
+                m.push((
+                    EXACT,
+                    if self.exact {
+                        "IEC-Einheiten"
+                    } else {
+                        "Exakte Bytes"
+                    },
+                ));
             }
         }
         m.extend([(STYLE, "Darstellung …"), (HELP, "Bedienung und Messwerte")]);
-        let id = popup(self.window, &m, anchor(self.ctl(MENU)));
-        if id != 0 {
-            self.act(id);
-        }
+        popup(self.window, &m, anchor(self.ctl(MENU)), App::act);
     }
     pub fn columns_menu(&mut self) {
         use Column::*;
@@ -141,25 +154,23 @@ impl App {
             .map(|(i, s)| (i + 1, s.as_str()))
             .collect();
         items.extend([(0, ""), (100, "Standardbreiten und -spalten")]);
-        let k = popup(self.window, &items, anchor(self.ctl(MENU)));
-        if k == 0 {
-            return;
-        }
-        if k == 100 {
-            self.extra.clear();
-            self.widths.clear();
-        } else {
-            let col = cols[k - 1];
-            if self.extra.contains(&col) {
-                self.extra.retain(|&c| c != col)
+        popup(self.window, &items, anchor(self.ctl(MENU)), move |a, k| {
+            if k == 100 {
+                a.extra.clear();
+                a.widths.clear();
             } else {
-                self.extra.insert(0, col);
+                let col = cols[k - 1];
+                if a.extra.contains(&col) {
+                    a.extra.retain(|&c| c != col)
+                } else {
+                    a.extra.insert(0, col);
+                }
             }
-        }
-        self.layout();
+            a.layout();
+        });
     }
     pub fn style_menu(&mut self) {
-        let p = popup(
+        popup(
             self.window,
             &[
                 (1, "Systemdesign"),
@@ -176,8 +187,8 @@ impl App {
                 (9, "Ansicht zurücksetzen"),
             ],
             anchor(self.ctl(MENU)),
+            App::apply_style,
         );
-        self.apply_style(p)
     }
     pub fn apply_style(&mut self, p: usize) {
         match p {
@@ -190,6 +201,7 @@ impl App {
                 self.widths.clear();
                 self.panel.lens = 0;
                 self.exact = false;
+                self.metric_choice = None;
                 self.restyle(Theme::Auto, 0)
             }
             10 => self.restyle(self.theme, 0),
@@ -198,49 +210,61 @@ impl App {
         }
     }
     pub fn path_menu(&mut self) {
+        self.path_page(usize::MAX);
+    }
+    fn path_page(&mut self, limit: usize) {
         let Some(i) = self.index.as_ref() else { return };
         let ids = i.ancestors(self.view.focus);
-        let mut end = ids.len();
-        loop {
-            let start = end.saturating_sub(18);
-            let labels: Vec<_> = ids[start..end]
-                .iter()
-                .map(|&k| {
-                    if k == 0 {
-                        i.root.display().to_string()
-                    } else {
-                        i.title(k)
-                    }
-                    .replace('&', "&&")
-                })
-                .collect();
-            let mut items: Vec<_> = labels
-                .iter()
-                .enumerate()
-                .map(|(n, s)| (n + 1, s.as_str()))
-                .collect();
-            if start > 0 {
-                items.insert(0, (100, "Weiter nach oben …"));
-            }
-            items.extend([(0, ""), (101, "Pfad bearbeiten\tStrg+L")]);
-            match popup(self.window, &items, anchor(self.ctl(CRUMB))) {
-                0 => return,
-                100 => end = start,
-                101 => {
-                    self.act(PATH_EDIT);
-                    return;
+        let end = ids.len().min(limit);
+        let start = end.saturating_sub(18);
+        let labels: Vec<_> = ids[start..end]
+            .iter()
+            .map(|&k| {
+                if k == 0 {
+                    i.root.display().to_string()
+                } else {
+                    i.title(k)
                 }
-                id => {
-                    self.go(ids[start + id - 1], Mode::Tree);
-                    return;
-                }
-            }
+                .replace('&', "&&")
+            })
+            .collect();
+        let mut items: Vec<_> = labels
+            .iter()
+            .enumerate()
+            .map(|(n, s)| (n + 1, s.as_str()))
+            .collect();
+        if start > 0 {
+            items.insert(0, (100, "Weiter nach oben …"));
         }
+        items.extend([(0, ""), (101, "Pfad bearbeiten\tStrg+L")]);
+        let seq = self.seq;
+        popup(
+            self.window,
+            &items,
+            anchor(self.ctl(CRUMB)),
+            move |a, id| {
+                if a.seq != seq {
+                    return;
+                }
+                match id {
+                    100 => a.path_page(start),
+                    101 => a.act(PATH_EDIT),
+                    _ => a.go(ids[start + id - 1], Mode::Tree),
+                }
+            },
+        );
     }
     pub fn details(&self) {
         let Some(i) = self.index.as_ref() else { return };
         let n = i.node(0);
         let exact = |v| bytes(v, true);
+        let total = |v| {
+            if n.overflowed() {
+                "unbekannt (Summenüberlauf)".into()
+            } else {
+                exact(v)
+            }
+        };
         let mut s = format!(
             "{}\n{} bis {} UTC  ·  {}\nStandardscan · Verzeichnis- und Handle-Metadaten, keine Inhalte\n{}\n\n{} Dateipfade   ·   {} Identitäten   ·   {} Ordner\nUnbekannte Identitäten    {}\nGröße    {}\nBelegt    {}  (davon ADS {})\nEindeutig belegt    {}\n",
             i.root.display(),
@@ -262,24 +286,59 @@ impl App {
             number(i.identities as u64),
             number(n.dirs as u64),
             number(i.unidentified as u64),
-            exact(n.logical),
-            exact(n.allocated),
-            exact(n.ads),
-            exact(n.unique)
+            total(n.logical),
+            total(n.allocated),
+            total(n.ads),
+            total(n.unique)
         );
         if let Some(v) = i.volume.as_ref() {
             let used = v.total.saturating_sub(v.free);
             s.push_str(&format!("\nVolume {}   {}   {}\nKapazität    {}    Belegt    {}\nFrei    {}    Für das Konto    {}\n",
                 v.root,v.label,v.fs,exact(v.total),exact(used),exact(v.free),exact(v.available)));
-            if i.root.parent().is_none() {
+            if i.root.parent().is_none() && n.known(Metric::Unique) {
                 let diff = used as i128 - n.unique as i128;
                 s.push_str(&format!("Volume minus erfasst (eindeutig)    {}{}\nMögliche Ursachen sind Metadaten, Schattenkopien, Zugriffslücken oder Änderungen.",if diff>=0{"+"}else{"−"},exact(diff.unsigned_abs() as u64)));
-            } else {
+            } else if i.root.parent().is_some() {
                 s.push_str("Teilbaum · keine Differenz zur gesamten Volumebelegung.");
+            } else {
+                s.push_str("Differenz wegen unklarer Summen nicht berechenbar.");
             }
+        } else {
+            s.push_str("\nKeine verlässlichen Volumewerte verfügbar. Kapazität, freier Platz und Differenz sind unbekannt.");
         }
         s.push_str("\n\nZuordnungen laut Dateisystem. Residente Daten, Deduplizierung und gemeinsame Blöcke können von physisch frei werdenden Bytes abweichen. Hardlinks werden pro Identität dem ersten nativen UTF-16-Pfad zugerechnet.");
         message(self.window, &s);
+    }
+    pub fn issue_info(&self, key: u32) {
+        let Some(i) = self.index.as_deref() else {
+            return;
+        };
+        let Some(p) = i.problems.get(key as usize) else {
+            return;
+        };
+        let n = i.node(p.node);
+        let effect = if n.skipped() {
+            "Verweis oder Platzhalter. Zielinhalte wurden nicht untersucht."
+        } else if n.is_dir() {
+            "Der Ordner und seine übergeordneten Summen können unvollständig sein."
+        } else {
+            "Größe oder Belegung können unvollständig sein. Keine gesicherte Freigabe berechnen."
+        };
+        let retry = if i.offline {
+            "Offline-Bestand. Ein neuer Scan der Quelle ist erforderlich."
+        } else {
+            "Mit Umschalt+F5 den betroffenen Ordner erneut einlesen."
+        };
+        message(
+            self.window,
+            &format!(
+                "{}\n\n{}\n\n{}\n\n{}",
+                i.path(p.node).display(),
+                p.message,
+                effect,
+                retry
+            ),
+        );
     }
     pub fn file_info(&self, id: u32) {
         let Some(i) = self.index.as_ref() else { return };
