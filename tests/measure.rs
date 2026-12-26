@@ -325,3 +325,145 @@ fn metric_prefers_identified_coverage_by_names_and_bytes() {
         assert!(i.node(0).incomplete());
     }
 }
+#[test]
+fn lens_segments_tiles_and_more_preserve_every_byte() {
+    use std::sync::atomic::AtomicBool;
+    use tiefgang::lens::{self, Target};
+    use tiefgang::query::{Mode, View, query};
+    let mut i = Index::new(r"T:\Archiv".into());
+    i.set_root(Entry {
+        attr: 16,
+        ads: Some(31),
+        allocated: Some(31),
+        ..dir("Archiv")
+    });
+    let large = i.push(0, dir("Groß")).unwrap();
+    i.push(large, row("Datei", 1, 100_000, 1)).unwrap();
+    let small = i.push(0, dir("Klein")).unwrap();
+    i.push(small, row("Darin", 2, 3, 1)).unwrap();
+    let empty = i.push(0, dir("Leer")).unwrap();
+    let direct = i.push(0, row("Im Stamm", 3, 6_170, 1)).unwrap();
+    let other = i.push(0, dir("Andere")).unwrap();
+    i.push(other, row("Zusatz", 4, 4, 1)).unwrap();
+    let a = i.push(large, row("Link A", 5, 15_000, 2)).unwrap();
+    let b = i.push(0, row("Link B", 5, 15_000, 2)).unwrap();
+    i.finish();
+    assert_eq!(i.node(a).owner, a);
+    assert_eq!(i.node(b).owner, a);
+    for (metric, total, loose) in [
+        (Metric::Logical, 136177, 21170),
+        (Metric::Allocated, 136208, 21170),
+        (Metric::Unique, 121208, 6170),
+    ] {
+        let c = AtomicBool::new(false);
+        let levels = lens::levels(&i, 0, metric);
+        let level = &levels[0];
+        assert_eq!(level.total, total);
+        assert_eq!(level.segments.iter().map(|s| s.value).sum::<u64>(), total);
+        for id in i.children(0) {
+            assert_eq!(
+                level
+                    .segments
+                    .iter()
+                    .filter(|s| s.contains(&i, 0, id))
+                    .count(),
+                1
+            );
+        }
+        let direct_segment = level
+            .segments
+            .iter()
+            .find(|s| s.target == Target::Direct)
+            .unwrap();
+        assert_eq!(direct_segment.value, loose);
+        assert!(direct_segment.contains(&i, 0, direct));
+        let more = level
+            .segments
+            .iter()
+            .find(|s| matches!(s.target, Target::More(_)))
+            .unwrap();
+        assert_eq!(more.value, 7);
+        let Target::More(ids) = &more.target else {
+            unreachable!()
+        };
+        assert_eq!(ids.as_slice(), [small, empty, other]);
+        let result = query(
+            &i,
+            &View {
+                metric,
+                mode: Mode::More(ids.clone()),
+                ..View::default()
+            },
+            &c,
+        )
+        .unwrap();
+        assert_eq!(result.total, 7);
+        assert_eq!(
+            result.rows.iter().map(|r| r.key).collect::<Vec<_>>(),
+            [other, small, empty]
+        );
+        let zoom = lens::levels(&i, small, metric);
+        assert!(
+            zoom[0]
+                .segments
+                .iter()
+                .any(|s| s.target == Target::Item(small) && s.value == 3)
+        );
+        assert_eq!(zoom[1].total, 3);
+        assert!(lens::treemap(&i, empty, metric).is_empty());
+        let tiles = lens::treemap(&i, 0, metric);
+        assert_eq!(tiles.iter().map(|t| t.segment.value).sum::<u64>(), total);
+        for (j, tile) in tiles.iter().enumerate() {
+            assert!(tile.x >= 0.0 && tile.y >= 0.0 && tile.w > 0.0 && tile.h > 0.0);
+            assert!(tile.x + tile.w <= 1.0 + 1e-12 && tile.y + tile.h <= 1.0 + 1e-12);
+            assert!((tile.w * tile.h - tile.segment.value as f64 / total as f64).abs() < 1e-12);
+            for next in &tiles[..j] {
+                assert!(
+                    tile.x + tile.w <= next.x + 1e-12
+                        || next.x + next.w <= tile.x + 1e-12
+                        || tile.y + tile.h <= next.y + 1e-12
+                        || next.y + next.h <= tile.y + 1e-12
+                );
+            }
+        }
+        let extra = tiles
+            .iter()
+            .find(|t| matches!(t.segment.target, Target::More(_)))
+            .unwrap();
+        assert_eq!(extra.segment.value, 7);
+    }
+}
+
+#[test]
+fn search_with_nested_hits_and_links_is_a_union() {
+    use std::sync::atomic::AtomicBool;
+    use tiefgang::query::{Mode, View, query};
+    let mut i = Index::new(r"T:\Archiv".into());
+    let p = i.push(0, dir("Projekte")).unwrap();
+    let c = i.push(p, dir("Projektdaten")).unwrap();
+    i.push(c, row("Projekt.tif", 12, 80, 2)).unwrap();
+    i.push(c, row("anderer Name.png", 13, 19, 1)).unwrap();
+    i.push(0, row("Projekt-Kopie.tif", 12, 80, 2)).unwrap();
+    i.push(0, row("unsichtbar.png", 14, 23, 1)).unwrap();
+    i.finish();
+    for (metric, sum) in [
+        (Metric::Logical, 179),
+        (Metric::Allocated, 179),
+        (Metric::Unique, 99),
+    ] {
+        let r = query(
+            &i,
+            &View {
+                mode: Mode::Search,
+                filter: "projekt".into(),
+                metric,
+                ..View::default()
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(r.rows.len(), 4);
+        assert_eq!(r.total, sum);
+        assert!(!r.partial);
+    }
+}

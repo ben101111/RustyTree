@@ -42,13 +42,13 @@ function Submit-Path([string]$Path) {
 function Show-Frame {
     $null=[TestWindow]::UpdateWindow($List)
     $null=[TestWindow]::UpdateWindow($Status)
-    $null=[TestWindow]::DwmFlush()
+    if([TestWindow]::DwmFlush() -lt 0){throw 'Der Desktopfenster-Manager hat die Bildsynchronisation abgelehnt.'}
 }
 function Percentile([double[]]$Values,[double]$Ratio){
     $sort=$Values|Sort-Object
     [math]::Round($sort[[math]::Ceiling($Values.Length*$Ratio)-1],3)
 }
-function Measure-Input([int]$Key) {
+function Measure-Input([int]$Key,[Collections.Generic.List[double]]$Drawn) {
     $prev=[TestWindow]::SendMessage($List,4108,-1,1).ToInt32()
     $watch=[Diagnostics.Stopwatch]::StartNew()
     $null=[TestWindow]::PostMessage($List,256,$Key,0)
@@ -59,7 +59,10 @@ function Measure-Input([int]$Key) {
         if ($watch.Elapsed.TotalMilliseconds -gt 1500){throw "Input timed out, key=$Key prev=$prev next=$next $(Read-State)"}
         [Threading.Thread]::Sleep(1)
     }while ($true)
-    Show-Frame
+    $null=[TestWindow]::UpdateWindow($List)
+    $null=[TestWindow]::UpdateWindow($Status)
+    $Drawn.Add([math]::Round($watch.Elapsed.TotalMilliseconds,3))
+    if([TestWindow]::DwmFlush() -lt 0){throw 'Der Desktopfenster-Manager hat die Bildsynchronisation abgelehnt.'}
     [math]::Round($watch.Elapsed.TotalMilliseconds,3)
 }
 Wait-RowCount 1
@@ -84,6 +87,8 @@ Wait-RowCount 2
 Show-Frame
 $first=[math]::Round($elapsed.Elapsed.TotalMilliseconds,3)
 $keysMeasured=@()
+$keyDrawn=[Collections.Generic.List[double]]::new()
+$scrollDrawn=[Collections.Generic.List[double]]::new()
 if ($Workload -notlike '*.tfg'){
     $null=Wait-StatusMatch '\d+\.\d+ Dateien'
     $null=[TestWindow]::SendMessage($Window,273,14,0)
@@ -99,7 +104,7 @@ if ($Workload -notlike '*.tfg'){
     for ($i=0;$i -lt 100;$i++){
         if((Read-State) -notmatch 'Analysiere') {break}
         $key=if (($i%30) -lt 15){40}else{38}
-        $keysMeasured+=Measure-Input $key
+        $keysMeasured+=Measure-Input $key $keyDrawn
     }
 }
 $finished=Wait-StatusMatch 'Fertig|Bestand · offline'
@@ -113,7 +118,7 @@ $rankMs=[math]::Round($elapsed.Elapsed.TotalMilliseconds,3)
 if((Read-Count) -ne 1000000){throw 'Expected one million visible items'}
 $states.Add((Measure-State 'rank'))
 $scroll=@()
-for($i=0;$i -lt 40;$i++){$scroll+=Measure-Input 34}
+for($i=0;$i -lt 40;$i++){$scroll+=Measure-Input 34 $scrollDrawn}
 $top=[TestWindow]::SendMessage($List,4135,0,0).ToInt32()
 if($top -lt 100){throw "scroll did not advance, $top"}
 $null=[TestWindow]::SendMessage($Window,273,25,0)
@@ -162,10 +167,13 @@ $report=[ordered]@{
     StartMs=$ready;FirstRowsMs=$first;DoneIncludingTestsMs=$scanMs;EndState=$finished
     RankingMs=$rankMs;SearchMs=$searchMs;Search=$match;TopRestored=$restored
     ScrollP95Ms=(Percentile $scroll .95);ScrollSamples=$scroll
+    ScrollBeforeDwmP95Ms=(Percentile $scrollDrawn.ToArray() .95);ScrollBeforeDwm=$scrollDrawn.ToArray()
 }
 if ($keysMeasured.Count -gt 0){
     $report.InputP95Ms=Percentile $keysMeasured .95
     $report.InputSamples=$keysMeasured
+    $report.InputBeforeDwmP95Ms=Percentile $keyDrawn.ToArray() .95
+    $report.InputBeforeDwm=$keyDrawn.ToArray()
     $report.StopP95Ms=Percentile ($cyclesLog.FeedbackMs) .95
     $report.StopDoneP95Ms=Percentile @($cyclesLog.StoppedMs|Where-Object {$_}) .95
 }

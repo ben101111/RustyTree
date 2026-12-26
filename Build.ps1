@@ -177,6 +177,7 @@ try {
     }
     $details[0]|ConvertTo-Json|Set-Content "$run\Portabel.json" -Encoding utf8
     $phase=9
+    & "$root\tools\Rechteprobe.ps1" -Exe $extractedExe | ConvertTo-Json | Set-Content "$run\Lesetest.json" -Encoding utf8
     & "$root\tools\UIA.ps1" -Exe $extractedExe | Tee-Object -FilePath "$run\UIA.txt" -Encoding utf8
     & "$root\tools\Bedienprobe.ps1" -Exe $extractedExe -Daten $sample -Labor $labor -Protokoll "$run\Desktop" -Lastbestand $large |
         Tee-Object -FilePath "$run\Bedienprobe.txt" -Encoding utf8

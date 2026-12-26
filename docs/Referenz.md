@@ -45,6 +45,10 @@ Weitere Tests unter `tests/acceptance.rs` erzeugen ihre Daten unabhängig. Sie e
 
 Für die Auswahlprüfung legt der Test 96 Identitäten mit 240 sichtbaren und 20 weiteren Namen außerhalb der Scanwurzel an. Die vorab festgelegten Namenslisten und die am Handle ermittelten Belegungen liefern für 256 verschiedene Mengen verschachtelter Ordner und Einzeldateien die Erwartung. Bei jeder davon werden beide Auswahlreihenfolgen sowie Pfadbelegung, doppelte Belegung, verbleibende Links und mögliche Freigabe geprüft.
 
+## Tatsächlich verweigertes Auflisten
+
+Bei der Prüfung mit `tools/Rechteprobe.ps1 -Exe .\target\release\tiefgang.exe` legt das Skript einen eigenen Testordner und eine Datei mit 1 MiB logischer Länge an. Die EXE speichert den ersten Stand über den Dateidialog. Nur für den erzeugten Unterordner wird dem Testkonto das Auflisten ohne Vererbung verweigert. Eine unabhängige Auflistung muss mit UnauthorizedAccessException scheitern. Die EXE vergleicht den neuen unvollständigen Scan mit dem gespeicherten Stand und schreibt einen anonymen JSON-Bericht. Für Datei, Unterordner und Scanwurzel erwartet die Prüfung „Unklar“ und keine numerische Differenz. Der ursprüngliche Zugriffsstatus wird im finally-Block wiederhergestellt. Eine erneute Auflistung und ein vollständiger Scan bilden die Gegenprobe.
+
 ## Native Windows UI Automation
 
 ```powershell

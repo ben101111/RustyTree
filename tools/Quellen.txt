@@ -71,6 +71,8 @@ tools/Linktest.ps1
 tools/Nachweise.txt
 tools/Paket.ps1
 tools/PortableProbe.ps1
+tools/Pufferprobe.ps1
 tools/Quellen.txt
+tools/Rechteprobe.ps1
 tools/UIA.cpp
 tools/UIA.ps1
