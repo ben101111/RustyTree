@@ -1,0 +1,151 @@
+//! Quellen und Volumeinformationen. Nur ausgewählte UNC-Freigaben werden abgefragt.
+use super::{Drive, Volume};
+use super::native::{NoMediaDialogs, open};
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Component, Path, Prefix};
+use std::ptr::null_mut;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_NO_ROOT_DIR, DRIVE_REMOTE, DRIVE_UNKNOWN};
+
+/// \\?\C:\... und \\?\UNC\Server\Freigabe\... erhalten die gleichen
+/// UTF-16-Codeeinheiten wie gewöhnliche absolute Laufwerks- und UNC-Pfade.
+pub(super) struct Source {
+    pub root: Vec<u16>,
+    pub nt: Vec<u16>,
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "Absoluten Ordnerpfad oder UNC-Freigabe angeben")
+}
+const SEP: u16 = b'\\' as u16;
+
+pub(super) fn simple_name(name: &[u16]) -> bool {
+    !name.is_empty() && name != [46] && name != [46, 46] &&
+        !name.iter().any(|c| matches!(*c, 0 | 47 | 58 | 92))
+}
+
+pub(super) fn parse(path: &Path) -> io::Result<Source> {
+    if !path.is_absolute() { return Err(invalid()); }
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else { return Err(invalid()) };
+    let mut nt = Vec::new();
+    nt.extend(r"\??\".encode_utf16());
+    let mut root = Vec::new();
+    match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) if letter.is_ascii_alphabetic() => {
+            root.extend([letter.to_ascii_uppercase() as u16, b':' as u16, SEP]);
+            nt.extend_from_slice(&root);
+        }
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+            let server: Vec<_> = server.encode_wide().collect();
+            let share: Vec<_> = share.encode_wide().collect();
+            if !simple_name(&server) || !simple_name(&share) ||
+                matches!(String::from_utf16_lossy(&share).to_ascii_lowercase().as_str(), "mailslot" | "pipe") {
+                return Err(invalid());
+            }
+            root.extend([SEP, SEP]);
+            root.extend_from_slice(&server);
+            root.push(SEP);
+            root.extend_from_slice(&share);
+            root.push(SEP);
+            nt.extend(r"UNC\".encode_utf16());
+            nt.extend_from_slice(&root[2..]);
+        }
+        _ => return Err(invalid()),
+    }
+    let root_len = nt.len();
+    for c in components {
+        match c {
+            Component::Normal(name) => {
+                if nt.len() > root_len { nt.push(SEP); }
+                let start = nt.len();
+                nt.extend(name.encode_wide());
+                if !simple_name(&nt[start..]) { return Err(invalid()); }
+            }
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir if nt.len() > root_len && !prefix.kind().is_verbatim() => {
+                let split = nt.iter().rposition(|c| *c == SEP).ok_or_else(invalid)?;
+                nt.truncate(split.max(root_len));
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    root.push(0);
+    Ok(Source { root, nt })
+}
+
+pub(super) fn fixed(root: &[u16]) -> bool {
+    // SAFETY: Nur nul-terminierte native Laufwerkswurzeln.
+    root.len() == 4 && root[3] == 0 && unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+}
+
+fn remote(root: &[u16]) -> bool {
+    if root.len() != 4 || root[3] != 0 { return true; }
+    // SAFETY: Nul-terminierter Laufwerksname, kein Auflisten von Netzwerkzielen.
+    matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, DRIVE_REMOTE | DRIVE_NO_ROOT_DIR | DRIVE_UNKNOWN)
+}
+
+/// Nur vorhandene Buchstaben. Der Aufrufer fragt Details entfernter Quellen
+/// separat und erst nach Auswahl an.
+pub fn drives() -> Vec<Drive> {
+    let _mode = NoMediaDialogs::new();
+    // SAFETY: Abfrage ohne Zeigerparameter.
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26).filter(|i| mask & (1 << i) != 0).map(|i| {
+        let c = b'A'+i;
+        let root = [c as u16, b':' as u16, SEP, 0];
+        Drive { root: format!("{}:\\", c as char), remote: remote(&root) }
+    }).collect()
+}
+
+fn terminated(chars: &[u16]) -> String {
+    let len = chars.iter().position(|c| *c == 0).unwrap_or(chars.len());
+    String::from_utf16_lossy(&chars[..len])
+}
+
+fn space(src: &Source) -> io::Result<(u64,u64,u64)> {
+    let mut info = DISK_SPACE_INFORMATION::default();
+    // SAFETY: Die Wurzel endet mit Slash und NUL, Ausgabe ist die SDK-Struktur.
+    if unsafe { GetDiskSpaceInformationW(src.root.as_ptr(), &mut info) } >= 0 {
+        let unit = u64::from(info.BytesPerSector) * u64::from(info.SectorsPerAllocationUnit);
+        let size = |units: u64| units.checked_mul(unit).ok_or_else(|| io::Error::other("Volumewert zu groß"));
+        if unit != 0 && info.ActualTotalAllocationUnits >= info.ActualAvailableAllocationUnits {
+            return Ok((size(info.ActualTotalAllocationUnits)?, size(info.ActualAvailableAllocationUnits)?,
+                 size(info.CallerAvailableAllocationUnits)?));
+        }
+    }
+    // Ältere Dateisystemtreiber. Der Gesamtwert kann kontingentabhängig sein.
+    let (mut total, mut free, mut available) = (0,0,0);
+    // SAFETY: Drei voneinander unabhängige 64-Bit-Ausgaben, Wurzel wie oben.
+    if unsafe { GetDiskFreeSpaceExW(src.root.as_ptr(), &mut available, &mut total, &mut free) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if total < free || free != available {
+        return Err(io::Error::other("Benutzerkontingent – tatsächliche Volumekapazität unbekannt"));
+    }
+    Ok((total, free, available))
+}
+
+/// Nur die Wurzel des Datenträgers abfragen. Keine Auflösung von Unterordnern.
+pub fn volume(path: &Path) -> io::Result<Volume> {
+    let _mode = NoMediaDialogs::new();
+    let src = parse(path)?;
+    let (total,free,available) = space(&src)?;
+    let (mut label, mut fs, mut serial) = ([0u16; 261], [0u16; 261], 0);
+    // SAFETY: Nul-terminierte Wurzel und zwei eigene UTF-16-Puffer.
+    if unsafe {
+        GetVolumeInformationW(
+            src.root.as_ptr(), label.as_mut_ptr(), label.len() as u32, &mut serial,
+            null_mut(), null_mut(), fs.as_mut_ptr(), fs.len() as u32
+        )
+    } == 0 { return Err(io::Error::last_os_error()); }
+    let remote = remote(&src.root);
+    let id = open(None, &src.nt, false).and_then(|h| h.id()).ok();
+    Ok(Volume {
+        root: terminated(&src.root), label: terminated(&label), fs: terminated(&fs),
+        total,free,available,
+        serial: id.map_or(u64::from(serial), |i| i.VolumeSerialNumber), remote,
+    })
+}
+

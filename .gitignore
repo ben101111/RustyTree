@@ -1,0 +1,6 @@
+/qa/
+/dist/
+/target/
+*.pdb
+*.ilk
+*.user
