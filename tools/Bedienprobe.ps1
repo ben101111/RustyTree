@@ -59,6 +59,12 @@ Invoke-DesktopCase 'Tastatur, Pfadlupe, Fokus und Kontextmenü' $demo ('ready=Be
 Invoke-DesktopCase 'Aufklappen und größtem Zweig folgen' $demo 'ready=Bestand;count=13;key=39;wait=350;shot=Aufgeklappt;key=37;rows=13;click=21;rows=8192;expect=24,Orthofotos;shot=Zweig;click=8;rows=13;cmd=17;shot=Bytewerte'
 Invoke-DesktopCase 'Hardlinks, Auswahl und Teilaktualisierung' "$samples\02-Hardlinks" 'ready=Fertig;key=40;wait=200;key=13;rows=1;shot=Hardlink;cmd=36;dlg=Linkrechnung;ok;wait=350;cmd=35;rows=2;shot=AlleNamen;cmd=34;wait=420;ready=Fertig;shot=Teilscan'
 Invoke-DesktopCase 'Lange Pfade und Sonderzeichen' "$samples\03-Sonderfälle" 'ready=Fertig;click=25;wait=180;filter=Schluss;activekey=13;rows=1;shot=Lang;cmd=40;dlg=Pfaddetails;ok;wait=300;key=13;wait=300;shot=Tief'
+$sparseReport=Join-Path $out 'Sparse.json'
+Invoke-DesktopCase 'Sparse-Datei in der Rangliste und in der Auswahl' "$samples\03-Sonderfälle" ("ready=Fertig;click=7;choose=1;expect=7,^Größe$;click=12;rows=13;selected=0;cmd=40;dlg=SparseDetails;ok;wait=250;cmd=17;shot=Sparse;cmd=41;choose=2;choose=4;wait=440;filename=$sparseReport;ok;wait=290;click=7;choose=2;expect=7,^Belegt$;shot=SparseBelegt")
+$sparse=Read-Report $sparseReport 1 'Auswahl'
+if($sparse.Eintraege[0].LogischBytes -ne 17179869215L -or $sparse.Eintraege[0].BelegtBytes -le 0 -or
+   $sparse.Eintraege[0].BelegtBytes -ge $sparse.Eintraege[0].LogischBytes -or
+   $sparse.Eintraege[0].EindeutigBytes -ne $sparse.Eintraege[0].BelegtBytes){throw 'Pfad und Belegung der Sparse-Datei prüfen.'}
 Invoke-DesktopCase 'Verweise und gezielte Wiederholung' "$samples\07-Verweise" 'ready=Unvollständig;click=30;rows=2;shot=Hinweise;key=13;dlg=Fehlerdetail;ok;wait=290;click=25;wait=180;filter=Defekt;activekey=13;rows=1;shot=Hinweisfilter;cmd=34;wait=450;ready=Unvollständig'
 Invoke-DesktopCase '4.096 Einträge in einem Ordner' "$samples\08-Breit" 'ready=Fertig;count=4096;key=35;wait=180;selected=4095;shot=Breit;key=36;wait=180;selected=0' 920 540
 if ($Lastbestand) {

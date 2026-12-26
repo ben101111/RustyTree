@@ -1,0 +1,13 @@
+{
+  "Datei": "Tiefgang-1.0.0-x64.exe",
+  "Bytes": 1313792,
+  "SHA256": "5019C68C8942937788A7A599CE480ACCD648161103CA7ECA9A828108370EEADF",
+  "Format": "PE32+ AMD64, Windows GUI",
+  "Produkt": "Tiefgang",
+  "Version": "1.0.0.0",
+  "Signatur": "NotSigned",
+  "Symbole": "16, 20, 24, 32, 40, 48, 64, 96, 128, 256",
+  "Manifest": "asInvoker, uiAccess=false, Common-Controls 6, PerMonitorV2, longPathAware",
+  "Importe": "advapi32.dll, api-ms-win-core-synch-l1-2-0.dll, bcryptprimitives.dll, combase.dll, comctl32.dll, comdlg32.dll, dwmapi.dll, gdi32.dll, kernel32.dll, ntdll.dll, ole32.dll, shell32.dll, user32.dll, uxtheme.dll",
+  "Pakete": "windows-sys 0.61.2, windows-link 0.2.1, MIT, 2 lokale Paketarchive geprüft"
+}

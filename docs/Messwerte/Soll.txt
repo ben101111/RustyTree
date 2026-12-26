@@ -1,0 +1,8 @@
+01-Mengen Totals { files: 101, folders: 2, identities: 101, logical: 1782579200, allocated: 11141120, unique: 11141120, streams: 0, skipped: 0 }
+02-Hardlinks Totals { files: 2, folders: 2, identities: 1, logical: 134217728, allocated: 134217728, unique: 67108864, streams: 0, skipped: 0 }
+03-Sonderfälle Totals { files: 13, folders: 33, identities: 13, logical: 17182012238, allocated: 364680, unique: 364680, streams: 36864, skipped: 0 }
+04-Vergleich Totals { files: 2, folders: 0, identities: 2, logical: 157286400, allocated: 131072, unique: 131072, streams: 0, skipped: 0 }
+05-Pfadlupe Totals { files: 17, folders: 16, identities: 17, logical: 429496729600, allocated: 26214400, unique: 26214400, streams: 0, skipped: 0 }
+06-Leer Totals { files: 0, folders: 0, identities: 0, logical: 0, allocated: 0, unique: 0, streams: 0, skipped: 0 }
+07-Verweise Totals { files: 1, folders: 1, identities: 1, logical: 8192, allocated: 8192, unique: 8192, streams: 0, skipped: 2 }
+08-Breit Totals { files: 4096, folders: 0, identities: 4096, logical: 8386560, allocated: 14553920, unique: 14553920, streams: 0, skipped: 0 }

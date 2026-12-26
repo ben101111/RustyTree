@@ -2,7 +2,7 @@
 
 Tiefgang analysiert lokale oder ausdrücklich gewählte Netzwerkpfade mit den Rechten des aufrufenden Prozesses. Die eigenständige EXE verwendet native Win32-Steuerelemente, eine virtuelle Liste, GDI und die statisch gebundene MSVC-Laufzeit. Ein Aufruf mit einem absoluten Ordnerpfad oder einer `.tfg`-Bestandsdatei öffnet die Quelle direkt.
 
-[Kurzanleitung](docs/Bedienung.md) · [Messregeln](docs/Messmodell.md) · [Dateisystem](docs/Dateisystem.md) · [Bestände und Berichte](docs/Bestand.md) · [Lizenztexte](docs/Lizenzen.txt)
+[Kurzanleitung](docs/Bedienung.md) · [Prüfbericht](docs/Pruefbericht.md) · [Messregeln](docs/Messmodell.md) · [Dateisystem](docs/Dateisystem.md) · [Bestände und Berichte](docs/Bestand.md) · [Lizenztexte](docs/Lizenzen.txt)
 
 ## Programm bauen
 
@@ -53,6 +53,7 @@ Für eine Wiederholung ohne Abruf durch Cargo den Schalter `-Offline` ergänzen.
 | Offline-Daten, Vergleich und Export | `src/archive.rs` und `src/archive/` |
 | Oberfläche und Texte | `src/ui/`, `src/ui/de.rs`, `src/de.rs` |
 | Sollwerte und unabhängige Messungen | [Referenz](docs/Referenz.md), `tests/groundtruth/`, `tools/Benchmark.ps1` |
+| Zusätzliche Entwicklungsversuche nach Erzeugung einer Lastgruppe | `tools/Pufferprobe.ps1`, `tools/Linktest.ps1` |
 | Generierte große Indizes | [Labor](docs/Labor.md), `examples/labor.rs` |
 | Varianten und Geometrie | [Entwurf](docs/Entwurf.md), `tools/Entwurf.ps1` |
 

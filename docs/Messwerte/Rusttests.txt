@@ -1,0 +1,92 @@
+
+running 17 tests
+test fs::links::tests::mountpoint_format ... ok
+test fs::links::tests::remote_and_other_volume_targets_are_never_probed ... ok
+test fs::tests::metadata_handles_and_quota ... ok
+test fs::records::tests::rejects_bad_lengths_and_offsets ... ok
+test fs::links::tests::simulated_cloud_is_left_closed ... ok
+test fs::tests::source_paths_preserve_names ... ok
+test fs::source::tests::no_eager_checks_on_network_or_indirect_drives ... ok
+test fs::tests::exclusive_directory_is_reported ... ok
+test archive::tests::simulated_disk_full_removes_only_the_new_file ... ok
+test fs::tests::enumerate_checks_parent_and_can_stop ... ok
+test fs::tests::native_name_roundtrip_and_exclusive_writer ... ok
+test fs::tests::all_directory_formats_return_the_same_files ... ok
+test scan::tests::simulated_stuck_driver_cannot_serialize_the_next_local_scan ... ok
+test scan::tests::simulated_disconnection_does_not_turn_stored_names_into_deletions ... ok
+test fs::tests::ads_buffer_expands_and_directory_stream_counts ... ok
+test query::native_path_order_for_all_component_pairs ... ok
+test fs::tests::detects_directory_mutation ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 12 tests
+test inaccessible_second_scan_is_not_a_deletion_then_retry ... ok
+test pause_resume_and_cancel_while_starting_a_different_root ... ok
+test move_into_refreshed_branch_does_not_duplicate_single_link_bytes ... ok
+test newly_linked_outside_name_cannot_retain_an_obsolete_free_estimate ... ok
+test changed_directory_identity_before_descent_never_includes_replacement ... ok
+test changed_lengths_survive_snapshot_roundtrip_and_report_signed_deltas ... ok
+test hardlinks_deterministic_with_partial_refresh_and_external_name ... ok
+test offline_filters_grouping_and_drilldown_match_fixture ... ok
+test refresh_rechecks_a_missing_or_replaced_name_outside_the_branch ... ok
+test native_names_and_non_executing_reports ... ok
+test selected_nested_branches_agree_with_independent_hardlink_sets ... ok
+test ntfs_manifest_including_sparse_compression_streams_wide_deep_and_junctions ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.92s
+
+
+running 15 tests
+test identity_gap_does_not_invalidate_logical_lengths ... ok
+test missing_subtrees_never_imply_freed_bytes ... ok
+test same_file_id_alone_is_not_proof_of_a_move ... ok
+test signed_deltas_250_minus_40_and_path_matching_across_different_orders ... ok
+test today_includes_large_unchanged_files_and_retains_keys ... ok
+test hardlink_reassignment_differs_from_growth ... ok
+test different_privileges_roots_volumes_and_cancelled_scans_are_rejected ... ok
+test invalid_report_cleans_only_its_own_output_and_rejects_alt_streams ... ok
+test buffered_snapshot_round_trip ... ok
+test offline_round_trip_native_names_links_streams_gaps_and_volume ... ok
+test csv_formula_protection_and_json_exactness ... ok
+test genuine_ntfs_scan_can_be_reopened_and_compared_after_source_disappears ... ok
+test absolute_paths_deep_nesting_and_case_sensitive_names ... ok
+test anonymous_support_reports_never_emit_any_source_text ... ok
+test rejects_corrupt_truncated_and_structurally_impossible_files ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+
+running 12 tests
+test owner_selection_and_unknown ... ok
+test age_column_has_chronological_order_in_both_directions ... ok
+test metric_prefers_identified_coverage_by_names_and_bytes ... ok
+test extension_keyword_and_query_overflow_are_unambiguous ... ok
+test overflow_and_distinct_volumes ... ok
+test deep_tree_iterative ... ok
+test lens_segments_tiles_and_more_preserve_every_byte ... ok
+test search_with_nested_hits_and_links_is_a_union ... ok
+test conflicting_link_metadata_preserves_selection_equation ... ok
+test memory_layout ... ok
+test refresh_is_transactional_under_cancellation_and_pressure ... ok
+test simulated_pressure_preserves_real_observations ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+
+running 1 test
+test tests::lens_fixture_and_growth ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
