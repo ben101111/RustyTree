@@ -165,15 +165,32 @@ unsafe extern "system" fn subclass(
                 });
             }
             WM_SETFOCUS | WM_KILLFOCUS => {
-                access(|a| {
-                    if msg == WM_KILLFOCUS && matches!(id, LENS | CRUMB | MAP_AREA) {
-                        a.panel.cursor = None;
-                        a.panel.hover_key = None;
-                        a.status();
-                    }
-                    invalidate(w);
-                    invalidate(a.window);
-                });
+                invalidate(w);
+                let owner = GetParent(w);
+                if matches!(id, PATH | FILTER) {
+                    repaint_background(owner);
+                }
+                if msg == WM_KILLFOCUS && matches!(id, LENS | CRUMB | MAP_AREA) {
+                    defer(owner, move || {
+                        access(|a| {
+                            if !matches!(
+                                GetDlgCtrlID(ask_focus()) as usize,
+                                LENS | CRUMB | MAP_AREA
+                            ) {
+                                a.panel.cursor = None;
+                                a.panel.hover_key = None;
+                                a.status();
+                                a.update_panels();
+                            }
+                            if let Some(i) = a.index.as_ref()
+                                && !a.scanning
+                                && ask_focus() != a.ctl(CRUMB)
+                            {
+                                caption(a.ctl(CRUMB), &i.path(a.view.focus).to_string_lossy());
+                            }
+                        });
+                    });
+                }
             }
             WM_NCDESTROY => {
                 RemoveWindowSubclass(w, Some(subclass), id);
@@ -356,8 +373,13 @@ impl App {
         };
         d.fill(box_at(0, 0, r.right, 1), c.line);
         for (pos, level) in self.result.lens.iter().enumerate().skip(start) {
-            let h = self.px(26);
-            let y = self.px(6) + (pos - start) as i32 * h;
+            let compact = r.bottom <= self.px(24);
+            let h = self.px(if compact { 23 } else { 26 });
+            let y = if compact {
+                0
+            } else {
+                self.px(6) + (pos - start) as i32 * h
+            };
             let name = box_at(edge, y, left - edge * 2, h);
             let key = Spot::Dir(level.dir);
             let active = level.dir == self.view.focus;
@@ -640,6 +662,16 @@ impl App {
                 invalidate(self.ctl(self.panel.hover));
             }
             self.panel.hover = id;
+            if matches!(id, STATUS | CAPTION) {
+                let text = value(self.ctl(id));
+                self.panel.tip(
+                    self.window,
+                    id,
+                    self.ctl(id),
+                    &text.to_string_lossy(),
+                    false,
+                );
+            }
             invalidate(self.ctl(id));
         }
         if id == LIST {

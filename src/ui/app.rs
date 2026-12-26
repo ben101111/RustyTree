@@ -180,6 +180,17 @@ impl App {
     pub fn ctl(&self, id: usize) -> HWND {
         self.controls[id]
     }
+    pub fn refresh_drives(&self) {
+        let out = self.sender.clone();
+        thread::spawn(move || out.send(Event::Drives(fs::drives())));
+    }
+    pub fn read_volume(&self, root: String) {
+        let out = self.sender.clone();
+        thread::spawn(move || {
+            let info = fs::volume(Path::new(&root)).ok();
+            out.send(Event::Volume(root, info));
+        });
+    }
     pub fn list(&self) -> HWND {
         self.ctl(LIST)
     }
@@ -385,14 +396,10 @@ impl App {
     fn receive(&mut self, event: Event) {
         match event {
             Event::Drives(drives) => {
+                self.disks.clear();
                 for drive in drives {
                     if !drive.remote {
-                        let root = drive.root.clone();
-                        let out = self.sender.clone();
-                        thread::spawn(move || {
-                            let info = fs::volume(Path::new(&root)).ok();
-                            out.send(Event::Volume(root, info));
-                        });
+                        self.read_volume(drive.root.clone());
                     }
                     self.disks.push(Disk {
                         root: drive.root,
@@ -402,6 +409,7 @@ impl App {
                     });
                 }
                 if self.home {
+                    self.clear();
                     self.set_count();
                     let sys = value(self.ctl(PATH));
                     if let Some(i) = self

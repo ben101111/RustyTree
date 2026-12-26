@@ -163,7 +163,19 @@ static void logical_size(IUIAutomation* client, TestApp& app) {
     ComPtr<IUIAutomationInvokePattern> choose;
     check(size->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&choose)), "metric invoke");
     require(choose.Get() != nullptr, "missing metric InvokePattern");
-    check(choose->Invoke(), "logical size");
+    // In a disconnected desktop Windows exposes the native menu but its
+    // Invoke provider cannot move global input focus. Address only this
+    // instance's menu loop with genuine navigation keys in that case.
+    if (foreground) {
+        check(choose->Invoke(), "logical size");
+    } else {
+        std::cout << "Menu | local key messages, no foreground desktop\n";
+        for (auto k : { VK_DOWN, VK_RETURN }) {
+            require(PostMessageW(app.window, WM_KEYDOWN, k, 1) != FALSE, "menu key");
+            require(PostMessageW(app.window, WM_KEYUP, k, 0xc0000001) != FALSE, "menu up");
+            Sleep(90);
+        }
+    }
     while (GetTickCount64() < deadline) {
         if (name_of(metric.Get()) == L"Größe") return;
         Sleep(15);
@@ -232,7 +244,7 @@ static void test(const wchar_t* exe, const wchar_t* data) {
     list = from(client.Get(), GetDlgItem(app.window, 2));
     Element largest, other;
     int rank = 0, headers = 0, cells = 0;
-    bool size = false, folder = false;
+    bool size = false, folder = false, metric_header = false;
     each(client.Get(), list.Get(), TreeScope_Descendants, [&](const Element& e, CONTROLTYPEID t) {
         if (t == UIA_ListItemControlTypeId || t == UIA_DataItemControlTypeId) {
             ++rank;
@@ -241,6 +253,9 @@ static void test(const wchar_t* exe, const wchar_t* data) {
             if (rank == 2) other = e;
         } else if (t == UIA_HeaderItemControlTypeId) {
             ++headers;
+            auto header = name_of(e.Get());
+            if (header.find(L"Größe") != std::wstring::npos &&
+                header.find(L"↓") != std::wstring::npos) metric_header = true;
         } else if (t == UIA_TextControlTypeId) {
             ++cells;
             auto name = name_of(e.Get());
@@ -249,6 +264,7 @@ static void test(const wchar_t* exe, const wchar_t* data) {
         }
     });
     require(rank == 4 && largest.Get(), "largest file first");
+    require(metric_header, "active metric and sorting in accessible header");
     ComPtr<IUIAutomationGridPattern> grid;
     const auto hr = list->GetCurrentPatternAs(UIA_GridPatternId, IID_PPV_ARGS(&grid));
     std::cout << "Ranking | headers " << headers << " | text cells " << cells

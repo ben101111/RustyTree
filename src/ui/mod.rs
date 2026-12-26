@@ -81,9 +81,17 @@ fn notify(a: &mut App, l: isize) -> isize {
                 if a.home {
                     let d = &*(l as *const NMLISTVIEW);
                     if d.uNewState & LVIS_SELECTED != 0
-                        && let Some(disk) = a.disks.get(d.iItem as usize)
+                        && let Some(disk) = a.disks.get_mut(d.iItem as usize)
                     {
-                        caption(a.ctl(PATH), &disk.root);
+                        let root = disk.root.clone();
+                        let probe = disk.remote && !disk.waiting && disk.info.is_none();
+                        if probe {
+                            disk.waiting = true;
+                        }
+                        caption(a.ctl(PATH), &root);
+                        if probe {
+                            a.read_volume(root);
+                        }
                     }
                 } else {
                     a.update_panels();
@@ -201,6 +209,14 @@ unsafe extern "system" fn procedure(w: HWND, msg: u32, wp: usize, lp: isize) -> 
                 a.restyle(a.theme, a.zoom);
                 0
             }),
+            WM_DEVICECHANGE => {
+                access(|a| {
+                    if a.home {
+                        a.refresh_drives()
+                    }
+                });
+                Some(1)
+            }
             WM_DPICHANGED if lp != 0 => access(|a| {
                 let r = &*(lp as *const RECT);
                 SetWindowPos(

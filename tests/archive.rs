@@ -467,6 +467,9 @@ fn anonymous_support_reports_never_emit_any_source_text() {
         Scope::Problems(&[0]),
         Scope::Compare(&old, &diff),
         Scope::Groups(&groups),
+        Scope::SelectedProblems(&[0]),
+        Scope::SelectedChanges(&old,&diff),
+        Scope::SelectedGroups(&groups),
     ]
     .into_iter()
     .enumerate()

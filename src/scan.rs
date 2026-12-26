@@ -34,6 +34,24 @@ pub struct Control {
     workers: usize,
     budget: Option<usize>,
     active: Mutex<HashMap<thread::ThreadId, OwnedHandle>>,
+    // Test-only seam for unavailable SMB and removable devices.
+    #[cfg(test)]
+    before_read: Option<SimulatedDevice>,
+}
+#[cfg(test)]
+type SimulatedDevice = Box<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
+
+impl Control {
+    fn read_dir(&self, job: &Job, visit: impl FnMut(Entry) -> bool) -> std::io::Result<()> {
+        #[cfg(test)]
+        if let Some(before_read) = &self.before_read {
+            before_read(&job.path)?;
+        }
+        if self.cancelled() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        fs::enumerate_checked(&job.path, job.expected, visit)
+    }
 }
 
 struct Worker<'a>(&'a Control);
@@ -207,7 +225,7 @@ fn directory(
     if !c.proceed() {
         return false;
     }
-    let result = fs::enumerate_checked(&job.path, job.expected, |e| {
+    let result = c.read_dir(job, |e| {
         entries.push(e);
         if (entries.len() >= 128 || tick.elapsed() >= Duration::from_millis(60)) && !c.cancelled() {
             if !c.proceed() {
@@ -632,4 +650,90 @@ pub fn refresh(
     verify()?;
     updated.ended = now();
     Ok(updated)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        archive::{ChangeKind, compare},
+        model::Metric,
+    };
+    use std::fs;
+
+    #[test]
+    fn simulated_disconnection_does_not_turn_stored_names_into_deletions() {
+        let root =
+            std::env::temp_dir().join(format!("Tiefgang-Medium-{}-{}", std::process::id(), now()));
+        let folder = root.join("Zweig");
+        let file = folder.join("Zugriff.bin");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::File::create_new(&file).unwrap().set_len(10).unwrap();
+        let old = scan(&root, &Control::default(), |_| {}).unwrap();
+        for code in [64, 1167, 21] {
+            // ERROR_NETNAME_DELETED, DEVICE_NOT_CONNECTED, NOT_READY
+            let device = Control {
+                before_read: Some(Box::new(move |path| {
+                    if path.ends_with("Zweig") {
+                        Err(std::io::Error::from_raw_os_error(code))
+                    } else {
+                        Ok(())
+                    }
+                })),
+                ..Control::default()
+            };
+            let new = scan(&root, &device, |_| {}).unwrap();
+            assert!(new.node(0).incomplete());
+            assert!(
+                new.problems
+                    .iter()
+                    .any(|issue| new.title(issue.node) == "Zweig")
+            );
+            let changes = compare(&old, &new, Metric::Logical, &device.stop).unwrap();
+            assert!(changes.iter().any(|r| r.before == Some(2)
+                && r.kind == ChangeKind::Unknown
+                && r.delta.is_none()));
+            assert!(!changes.iter().any(|r| r.kind == ChangeKind::Removed));
+        }
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(folder).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn simulated_stuck_driver_cannot_serialize_the_next_local_scan() {
+        let root =
+            std::env::temp_dir().join(format!("Tiefgang-Block-{}-{}", std::process::id(), now()));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("Lokal");
+        fs::File::create_new(&file).unwrap().set_len(42).unwrap();
+        let (ready, entered) = sync_channel(1);
+        let (release, gate) = sync_channel(1);
+        let gate = Mutex::new(gate);
+        let blocked = Control {
+            before_read: Some(Box::new(move |_| {
+                ready.send(()).unwrap();
+                gate.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30))
+                    .unwrap();
+                Ok(())
+            })),
+            ..Control::default()
+        };
+        thread::scope(|s| {
+            let first = s.spawn(|| scan(&root, &blocked, |_| {}));
+            entered.recv_timeout(Duration::from_secs(15)).unwrap();
+            blocked.cancel();
+            let next = scan(&root, &Control::default(), |_| {});
+            let active = !first.is_finished();
+            release.send(()).unwrap();
+            let old = first.join().unwrap().unwrap();
+            assert!(old.cancelled && active);
+            let next = next.unwrap();
+            assert_eq!(next.node(0).logical, 42);
+            assert!(!next.cancelled && !next.node(0).incomplete());
+        });
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
 }

@@ -2,7 +2,7 @@
 
 ## Einen Stand sichern
 
-Eine Bestandsdatei mit der Endung `.tfg` hält alle Beobachtungen eines beendeten Scans fest, selbst wenn gerade ein Filter aktiv ist. Hinweise und Lücken bleiben erhalten. Einen abgebrochenen oder noch laufenden Scan kann man als Bericht weitergeben. Für einen späteren Vergleich ist ein abgeschlossener Scan erforderlich.
+Eine Bestandsdatei mit der Endung `.tfg` hält alle Beobachtungen eines beendeten Scans fest, selbst wenn gerade ein Filter aktiv ist. Hinweise und Lücken bleiben erhalten. Nach dem Abbruch lässt sich ein erfasster Teilstand als Bericht weitergeben. Während der Erfassung bleibt der Export gesperrt. Für einen späteren Vergleich ist ein abgeschlossener Scan erforderlich.
 
 Zum Lesen genügt die Bestandsdatei. Tiefgang erzeugt beim Laden einen Offline-Index und berechnet Linkbesitz und Summen aus den Beobachtungen neu. Die Einträge müssen dazu auf keinem angeschlossenen Laufwerk existieren. Die Bestandsdatei ist unverschlüsselt und enthält Namen, Datei-IDs, Volumeangaben und Hinweise. Für einen Supportfall empfiehlt sich ein Bericht mit anonymisierten Pfaden.
 

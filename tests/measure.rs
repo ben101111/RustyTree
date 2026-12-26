@@ -260,3 +260,26 @@ fn extension_keyword_and_query_overflow_are_unambiguous() {
         );
     }
 }
+#[test]
+fn metric_prefers_identified_coverage_by_names_and_bytes() {
+    for size in [1, 1000] {
+        let mut i = Index::new(r"C:\Messung".into());
+        for k in 1..=99 {
+            i.push(0, row(&format!("Nr{k}"), k, 100, 1)).unwrap();
+        }
+        let mut uncertain = row("Unklar", 0, size, 1);
+        uncertain.identity = None;
+        i.push(0, uncertain).unwrap();
+        i.finish();
+        assert_eq!(
+            i.preferred(),
+            if size == 1 {
+                Metric::Unique
+            } else {
+                Metric::Allocated
+            }
+        );
+        assert_eq!(i.node(0).unique, 9900);
+        assert!(i.node(0).incomplete());
+    }
+}

@@ -58,6 +58,14 @@ pub fn invalidate(w: HWND) {
         }
     }
 }
+pub fn repaint_background(w: HWND) {
+    if !w.is_null() {
+        // SAFETY: Main window only. WS_CLIPCHILDREN protects the live table.
+        unsafe {
+            InvalidateRect(w, null(), 1);
+        }
+    }
+}
 pub fn focus(w: HWND) {
     // SAFETY: UI thread control.
     unsafe {

@@ -154,10 +154,10 @@ if ($Workload -notlike '*.tfg'){
         $entry|Add-Member -NotePropertyName StoppedMs -NotePropertyValue $done
         $cyclesLog.Add($entry)
     }
-    $cyclesLog|Export-Csv (Join-Path $OutDir 'Zyklen.csv') -NoTypeInformation
+    $cyclesLog|Export-Csv (Join-Path $OutDir 'Zyklen.csv')
 }
 $states.Add((Measure-State 'after'))
-$states|Export-Csv (Join-Path $OutDir 'Ressourcen.csv') -NoTypeInformation
+$states|Export-Csv (Join-Path $OutDir 'Ressourcen.csv')
 $report=[ordered]@{
     StartMs=$ready;FirstRowsMs=$first;DoneIncludingTestsMs=$scanMs;EndState=$finished
     RankingMs=$rankMs;SearchMs=$searchMs;Search=$match;TopRestored=$restored

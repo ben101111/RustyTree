@@ -168,6 +168,8 @@ pub struct Index {
     pub offline: bool,
     pub identities: u32,
     pub unidentified: u32,
+    unassigned_bytes: u64,
+    unreliable_names: u32,
 }
 
 impl Index {
@@ -198,6 +200,8 @@ impl Index {
             offline: false,
             identities: 0,
             unidentified: 0,
+            unassigned_bytes: 0,
+            unreliable_names: 0,
         }
     }
 
@@ -369,7 +373,12 @@ impl Index {
         })
     }
     pub fn preferred(&self) -> Metric {
-        if self.unidentified != 0 {
+        // A handful of unreadable entries on a large system volume should
+        // not silently switch all well-identified hardlinks to per-path sums.
+        let root = self.node(0);
+        if u64::from(self.unreliable_names) * 100 > u64::from(root.files)
+            || u128::from(self.unassigned_bytes) * 100 > u128::from(root.allocated)
+        {
             Metric::Allocated
         } else {
             Metric::Unique
@@ -382,6 +391,8 @@ impl Index {
         }
         self.identities = 0;
         self.unidentified = 0;
+        self.unassigned_bytes = 0;
+        self.unreliable_names = 0;
         let mut ids = Vec::new();
         let enough = ids.try_reserve_exact(self.nodes.len()).is_ok();
         if !enough {
@@ -461,6 +472,7 @@ impl Index {
                     n.unique = 0
                 }
                 if mismatch {
+                    n.unique = 0;
                     n.flags |= AMBIGUOUS
                 }
             }
@@ -472,6 +484,10 @@ impl Index {
         let mut overflow = false;
         for i in (1..self.nodes.len()).rev() {
             let child = self.nodes[i];
+            if !child.is_dir() && !child.known(Metric::Unique) {
+                self.unreliable_names += 1;
+                self.unassigned_bytes = self.unassigned_bytes.saturating_add(child.allocated);
+            }
             let p = &mut self.nodes[child.parent as usize];
             if child.incomplete() {
                 p.flags |= PARTIAL;

@@ -199,6 +199,7 @@ impl App {
                 }
                 self.layout();
                 self.status();
+                self.refresh_drives();
                 focus(self.ctl(PATH));
             }
             STOP if self.scanning => {
@@ -253,6 +254,7 @@ impl App {
                     App::set_metric,
                 );
             }
+            REFRESH if self.home => self.refresh_drives(),
             REFRESH if !self.home && self.index.as_ref().is_none_or(|i| !i.offline) => {
                 let p = self
                     .index
@@ -357,6 +359,7 @@ impl App {
                 focus(self.ctl(PATH));
                 send(self.ctl(PATH), EM_SETSEL, 0, -1);
             }
+            CRUMB if self.scanning => self.act(PATH_EDIT),
             LENS | CRUMB | MAP_AREA => self.activate_panel(cmd),
             LENS_MODE => {
                 self.panel.lens = (self.panel.lens + 1) % 3;
@@ -408,6 +411,65 @@ impl App {
         self.metric_choice = Some(v.metric);
         self.navigate(v, false);
     }
+    fn step_focus(&mut self, id: usize, reverse: bool) {
+        let order = [
+            LIST,
+            BACK,
+            FORWARD,
+            UP,
+            PATH,
+            CRUMB,
+            BROWSE,
+            GO,
+            LOAD,
+            REFRESH,
+            PAUSE,
+            STOP,
+            FIND,
+            METRIC,
+            MENU,
+            TREE,
+            LARGEST,
+            TYPES,
+            AGE,
+            MAP,
+            TAB_EXTRA,
+            UPDATES,
+            TODAY,
+            EXPLORE,
+            FOLLOW,
+            LENS_MODE,
+            FILTER,
+            SEARCH,
+            RESET,
+            FILTER_HELP,
+            LENS,
+            MAP_AREA,
+            CAPTION,
+            STATUS,
+            ISSUES,
+        ];
+        let at = order.iter().position(|&k| k == id).unwrap_or(0);
+        for step in 1..=order.len() {
+            let j = order[(at + if reverse { order.len() - step } else { step }) % order.len()];
+            let target = self.ctl(j);
+            if j == BACK && self.back.is_empty()
+                || j == FORWARD && self.forward.is_empty()
+                || j == UP && self.view.focus == 0
+            {
+                continue;
+            }
+            // SAFETY: Tab only between this window's visible enabled controls.
+            if unsafe { IsWindowVisible(target) != 0 && IsWindowEnabled(target) != 0 } {
+                focus(target);
+                invalidate(target);
+                if matches!(j, LENS | CRUMB | MAP_AREA) {
+                    self.step_panel(j, 1);
+                }
+                return;
+            }
+        }
+    }
     pub fn key(&mut self, msg: &MSG) -> bool {
         let key = msg.wParam as u16;
         let ctrl = key_down(VK_CONTROL);
@@ -434,13 +496,25 @@ impl App {
                 return true;
             }
             VK_F10 => MENU,
-            VK_F6 if !self.home && !self.scanning => {
+            VK_F6 if !self.home && !self.scanning && !self.result.lens.is_empty() => {
                 if self.panel.lens == 2 {
                     self.panel.lens = 0;
                     self.layout();
                 }
-                focus(self.ctl(LENS));
-                self.step_panel(LENS, 1);
+                let lens = self.ctl(LENS);
+                // SAFETY: These are our main window's child controls.
+                if unsafe { IsWindowVisible(lens) } != 0 {
+                    focus(lens);
+                    defer(self.window, move || {
+                        // SAFETY: Ensure the updated geometry exists after expanding the bar.
+                        unsafe {
+                            UpdateWindow(lens);
+                        }
+                        access(|a| a.step_panel(LENS, 1));
+                    });
+                } else {
+                    self.path_menu();
+                }
                 return true;
             }
             VK_ESCAPE if self.scanning || !self.busy.is_empty() || self.writer.is_some() => STOP,
@@ -465,11 +539,7 @@ impl App {
             }
             VK_RETURN if (1..MAX_CONTROL).contains(&id) => id,
             VK_TAB => {
-                // SAFETY: Walk tab stops only among the children of our window.
-                let next = unsafe { GetNextDlgTabItem(self.window, w, key_down(VK_SHIFT) as i32) };
-                if !next.is_null() {
-                    focus(next);
-                }
+                self.step_focus(id, key_down(VK_SHIFT));
                 return true;
             }
             VK_A if ctrl && w == self.list() && !self.home => {

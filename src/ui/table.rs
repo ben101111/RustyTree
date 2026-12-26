@@ -76,9 +76,12 @@ impl App {
                 Mode::Tree | Mode::Map | Mode::Types | Mode::Age | Mode::Changes
             ) && self.index.as_ref().is_some_and(|i| !i.offline);
             if *mode == Mode::Changes {
-                add(UPDATES, 160);
-                if width >= self.px(605) {
-                    add(TODAY, 143)
+                if width < self.px(605) {
+                    add(UPDATES, 96);
+                    add(TODAY, 77);
+                } else {
+                    add(UPDATES, 160);
+                    add(TODAY, 143);
                 }
             } else if width >= self.px(805) {
                 add(TYPES, 106);
@@ -87,8 +90,16 @@ impl App {
             } else {
                 add(TAB_EXTRA, 32);
             }
+            let reserve = if *mode == Mode::Map {
+                self.px(184)
+            } else {
+                self.px(110)
+            };
+            let bar_top = top + h + 1 + if self.finding { h + gap * 2 } else { 0 };
+            let lens_fits =
+                bar_top + self.px(23) + reserve < area.bottom && !self.result.lens.is_empty();
             let mut edge = width - outer;
-            if !matches!(mode, Mode::Changes | Mode::Problems) && !self.result.lens.is_empty() {
+            if lens_fits {
                 edge -= icon;
                 place(self.ctl(LENS_MODE), edge, top, icon, h);
                 visible.push(LENS_MODE);
@@ -124,28 +135,16 @@ impl App {
                 }
                 top += h + gap;
             }
-            if !matches!(mode, Mode::Changes | Mode::Problems)
-                && self.panel.lens != 2
-                && !self.result.lens.is_empty()
-            {
-                let reserve = if *mode == Mode::Map {
-                    self.px(228)
-                } else if self.finding {
-                    self.px(169)
+            if lens_fits && self.panel.lens != 2 {
+                let full = self.px(self.result.lens.len() as i32 * 26 + 12);
+                let height = if self.panel.lens == 0 && top + full + reserve < area.bottom {
+                    full
                 } else {
-                    self.px(133)
+                    self.px(23)
                 };
-                let rows = if self.panel.lens == 0 && top + self.px(90) + reserve < area.bottom {
-                    self.result.lens.len() as i32
-                } else {
-                    1
-                };
-                let height = self.px(rows * 26 + 12);
-                if top + height + reserve < area.bottom {
-                    place(self.ctl(LENS), 0, top, width, height);
-                    visible.push(LENS);
-                    top += height;
-                }
+                place(self.ctl(LENS), 0, top, width, height);
+                visible.push(LENS);
+                top += height;
             }
             if *mode == Mode::Map {
                 let remain = area.bottom - top - h;
@@ -195,11 +194,17 @@ impl App {
             vec![(System, 105), (Total, 112), (Free, 110), (Fill, 193)]
         } else if self.view.mode == Mode::Problems {
             vec![(Cause, 345), (Path, 240)]
+        } else if self.view.mode == Mode::Changes && narrow {
+            vec![
+                (Value, if self.exact { 162 } else { 141 }),
+                (Delta, if self.exact { 154 } else { 112 }),
+                (Change, 119),
+            ]
         } else if self.view.mode == Mode::Changes {
             vec![
                 (Delta, 134),
-                (Change, 145),
                 (Value, 144),
+                (Change, 145),
                 (Before, 120),
                 (Path, 215),
             ]
@@ -222,7 +227,10 @@ impl App {
         }
         let mut rest = usable - cols.iter().map(|(_, w)| self.px(*w)).sum::<i32>();
         while rest < self.px(180) && cols.len() > 1 {
-            if cols.len() == 2 && cols[1].0 == Path && width >= self.px(495) {
+            if self.view.mode == Mode::Changes && cols.len() == 2 && rest >= self.px(105) {
+                break;
+            }
+            if cols.len() == 2 && cols[1].0 == Path && width >= self.px(428) {
                 cols[1].1 = (cols[1].1 + (rest - self.px(180)) * 96 / self.dpi as i32).max(125);
                 rest = usable - cols.iter().map(|(_, w)| self.px(*w)).sum::<i32>();
                 break;
@@ -256,7 +264,7 @@ impl App {
             }
         }
         self.update_panels();
-        invalidate(self.window);
+        repaint_background(self.window);
     }
     pub fn title(&self, column: Column) -> &'static str {
         match column {
@@ -353,10 +361,10 @@ impl App {
             let Some(v) = d.info.as_ref() else {
                 return match col {
                     Name => d.root.clone(),
-                    System => if d.remote {
-                        "Auf Anfrage"
-                    } else if d.waiting {
+                    System => if d.waiting {
                         "Prüfe …"
+                    } else if d.remote {
+                        "Auf Anfrage"
                     } else {
                         "Nicht bereit"
                     }

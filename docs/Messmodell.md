@@ -9,3 +9,8 @@ Ein Scan ist eine zeitlich begrenzte Beobachtung mit dem aktuellen Prozesstoken.
 * **Grenzen** ergeben sich insbesondere aus Momentaufnahmen über mehrere Zeitpunkte, blockierten Metadaten, Platzhaltern, Dateisystem-Metadaten, residenten Daten, Blockfreigaben, Deduplizierung, Kontingenten und Schattenkopien. Die Differenz zur Volumebelegung lautet bei gleicher Wurzel Volumebelegung minus erfasste eindeutige Zuordnung. Sie bleibt vorzeichenbehaftet und wird keinem Verzeichnis zugeschlagen.
 
 Die Referenz prüft reale Dateimetadaten über einen separaten Weg. Primärquellen sind Microsofts Beschreibungen zu [FILE_ID_INFO](https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_id_info), [FILE_STANDARD_INFO](https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_standard_info) und [FILE_STREAM_INFO](https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_stream_info).
+## Startansicht und Messlücken
+
+Bei mindestens 99 % verwertbaren Dateipfaden und mindestens 99 % abgedeckter bekannter Pfadbelegung beginnt die Sitzung mit „Eindeutig belegt“. Diese Schwellen steuern nur die Vorwahl. Fehlt darüber hinaus die Zuordnung, zeigt Tiefgang zunächst „Belegt“. Ein manuell gewähltes Maß bleibt innerhalb der Sitzung erhalten, bis die Ansicht zurückgesetzt oder die Anwendung beendet wird. Keine Hochrechnung für ausgelassene Namen. Fehlende Werte werden als unbekannt behandelt und markieren auch die Eltern.
+
+Melden verschiedene Namen derselben Identität widersprüchliche Werte, wird keine eindeutige Größe geraten. Die Auswahlrechnung zieht die jeweils beobachteten Beiträge einzeln als unsicher ab. Für genau solche Gruppen wird kein frei werdender Platz angesetzt. Die Summen aller übrigen, konsistenten Gruppen bleiben erhalten.

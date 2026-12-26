@@ -86,6 +86,12 @@ impl App {
                     &self.skin.regular
                 };
                 let narrow = r.right < self.px(54);
+                if id == TODAY && r.right < self.px(121) {
+                    label = "Heute".into();
+                }
+                if id == UPDATES && r.right < self.px(140) {
+                    label = "Wachstum".into();
+                }
                 if narrow {
                     label.clear();
                 }
@@ -437,6 +443,24 @@ impl App {
                 fg = c.muted
             }
             if matches!(col, Name | Path) && cell.right > cell.left {
+                if col == Name
+                    && let Some(n) = node
+                    && let Some(row) = data
+                    && (n.links > 1 || n.owner != row.key)
+                    && d.width(&text, f) > cell.right - cell.left
+                    && let Some(i) = index
+                {
+                    // The chain glyph already identifies the link. Retain the
+                    // distinguishing filename suffix and the actual length.
+                    text = i.title(row.key);
+                    if n.owner != row.key && self.view.metric == Metric::Unique {
+                        let suffix = format!(" · {}", bytes(n.logical, self.exact));
+                        let available = cell.right - cell.left - d.width(&suffix, f);
+                        if available >= self.px(36) {
+                            text = format!("{}{suffix}", d.elide(&text, f, available));
+                        }
+                    }
+                }
                 text = d.elide(&text, f, cell.right - cell.left);
             }
             d.text(cell, &text, f, fg, DT_END_ELLIPSIS | align(col));
