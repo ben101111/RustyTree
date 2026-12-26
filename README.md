@@ -1,60 +1,95 @@
-# Tiefgang 1.0.0 für Windows 11 x64
+# RustyTree
 
-Tiefgang analysiert lokale oder ausdrücklich gewählte Netzwerkpfade mit den Rechten des aufrufenden Prozesses. Die eigenständige EXE verwendet native Win32-Steuerelemente, eine virtuelle Liste, GDI und die statisch gebundene MSVC-Laufzeit. Ein Aufruf mit einem absoluten Ordnerpfad oder einer `.tfg`-Bestandsdatei öffnet die Quelle direkt.
+**A portable disk space analyzer for Windows 11 x64.** Find large files, follow the folders that take up the most space, and compare scans to see what grew. The native Rust application runs with your current Windows permissions. No installation, separate runtime, account or telemetry.
 
-[Kurzanleitung](docs/Bedienung.md) · [Prüfbericht](docs/Pruefbericht.md) · [Messregeln](docs/Messmodell.md) · [Dateisystem](docs/Dateisystem.md) · [Bestände und Berichte](docs/Bestand.md) · [Lizenztexte](docs/Lizenzen.txt)
+[**Download RustyTree.exe**](./RustyTree.exe?raw=true) · [SHA-256](SHA256SUMS.txt) · [Quick guide](docs/Guide.md) · [Deutsche Anleitung](docs/Bedienung.md) · [Test report](docs/Pruefbericht.md)
 
-## Programm bauen
+![RustyTree showing the path lens and a sortable folder tree for a 400 GiB sample archive](docs/screenshots/Folders.png)
 
-Den Quellenordner auf eine lokale NTFS-Partition entpacken. Erforderlich sind die in `rust-toolchain.toml` festgelegte Rust-Version mit Rustfmt und Clippy, die MSVC-x64-Build-Tools und ein Windows-11-SDK einschließlich Ressourcencompiler. Für die automatisierte Prüfung sind außerdem PowerShell 7.4 oder neuer in der x64-Fassung, ein interaktiver Desktop mit Windows Explorer sowie `vswhere.exe` aus dem Visual-Studio-Installer erforderlich. Keine Administratorrechte verwenden.
+## Start in a folder
 
-Die Referenzumgebung hat Rust 1.100.1 für `x86_64-pc-windows-msvc`, Visual Studio Build Tools 18 mit MSVC 14.52.37025, Windows SDK 10.0.26100.0 und PowerShell 7.7.0. Andere Linker und SDK-Versionen können eine andere Binärdatei erzeugen. Das Lockfile legt die beiden Pakete fest. Die fertige EXE benötigt keine dieser Entwicklungswerkzeuge.
+Open **RustyTree.exe** and press **Enter** to scan the selected drive. To scan only one folder, drag it onto the window, press **Ctrl+O** or paste a path with **Ctrl+L**. The first results appear while the rest of the scan continues.
 
-Der Ressourcencompiler wird standardmäßig im SDK 10.0.26100.0 gesucht. Bei einem abweichenden Windows-11-SDK den absoluten Programmpfad vor dem Aufruf setzen. Zum Beispiel für die Referenzversion
+**English is the default.** Choose **English → Deutsch** on the drive screen or **… → Language / Sprache → Deutsch** in a scan. The language changes immediately. Selecting English again clears the per-user preference.
 
-```powershell
-$env:RC = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin\10.0.26100.0\x64\rc.exe'
-```
-
-Neben `rc.exe` wird `mt.exe` für die Manifestkontrolle verwendet. Die isolierte Quellprüfung benötigt ein temporäres Verzeichnis außerhalb des Projekts, damit Cargo keine Einstellungen des Ursprungsprojekts übernimmt.
-
-Im Stammordner genügt für den normalen Anwendungsbuild
-
-```powershell
-cargo build --release --locked --bin tiefgang
-```
-
-Das Ergebnis liegt als `target\release\tiefgang.exe` vor. Die lokalen Compileroptionen stehen in `.cargo/config.toml`. Bei erstmaligem Einsatz mit Rustup müssen Toolchain und Pakete verfügbar sein. Für bereits gefüllte Caches kann `--offline` ergänzt werden.
-
-## Abnahme mit einem Aufruf
-
-```powershell
-pwsh -NoLogo -NoProfile -File .\Build.ps1 -MitLastmessung
-```
-
-Für eine Wiederholung ohne Abruf durch Cargo den Schalter `-Offline` ergänzen. Die Freigabe wurde mit `-Offline -MitLastmessung` geprüft. Während der Oberflächenprüfung die gestarteten Fenster und den kurz geöffneten Explorer in Ruhe lassen. Der Projektpfad darf für das Testprotokoll kein Semikolon enthalten. Die Testdaten enthalten bewusst sehr lange Dateinamen.
-
-- Der Lauf verwendet einen neuen Ordner unter `qa\Bau-…`, prüft Formatierung, Clippy mit Warnungen als Fehler, alle optimierten Rust-Tests, Paketversionen, Lizenztexte, PE-Format, Manifest, Icon, Version und importierte DLLs.
-- Er erstellt beide ZIPs aus ausdrücklich aufgelisteten Dateien, entpackt sie getrennt und prüft jeden Inhalt per SHA-256. Ein zweiter, frischer Release-Build aus dem entpackten Quellarchiv muss bytegleich sein. Anschließend wird die entpackte EXE unter anderem in einem schreibgeschützten Umlaute-Ordner, über Windows UI Automation und mit den echten Fenstern und Dialogen geprüft.
-- `-MitLastmessung` ergänzt 1.000.000 reale Dateipfade unter `qa\ref\Bestand`, drei Messpaare mit unabhängiger Referenz, Abfragemessungen und 20 Scan-/Abbruch-/Neustartzyklen. Der Generator prüft vorab rund 10 GiB freien Platz und kontrolliert während der Erzeugung die Reserve. Zeit und Speicher für die beiden Builds und die weiteren Daten kommen hinzu. Einen vollständigen vorhandenen Lastbestand verwendet die Messung erneut. Andere vorhandene Ordner dieses Namens werden nicht überschrieben. Ohne den Schalter entfallen diese großen NTFS-Messungen. Die kleine echte Testsammlung und die synthetische Million bleiben Bestandteil des Ablaufs.
-- `-Pruefstand` führt die Prüfung für eigene Änderungen oder bei abweichender Toolchain ohne Zuordnung zum historischen Bericht aus. Die Ergebnisse verbleiben im neu angelegten Prüfordner. Die normale Paketierung kontrolliert die EXE-Prüfsumme gegen den beigefügten Bericht und legt die geprüften Dateien in `dist` ab. Bei abweichenden vorhandenen Lieferdateien stoppt der Kopiervorgang.
-- Exitcode 0 bezeichnet Erfolg. 1 steht für Voraussetzungen oder Quellen, 2 für Werkzeuge und statische Prüfung, 3 für Rust-Tests, 4 für Build und Programmprüfung, 5 für Archive, 6 für den Wiederaufbau, 7 für Testdaten, 8 für den Portabilitätstest, 9 für Bedienung, 10 für Messungen der gestarteten Anwendung, 11 für den echten Großtest, 12 für Übergabe und Hashkontrolle.
-- Zur Nachprüfung bleiben lokale Daten und Protokolle unter `qa`. Sie gehören nicht ins Release. Der Fall `07-Verweise` enthält auch eine Rückverbindung zum eigenen Testordner. Bei der Bereinigung nur selbst erzeugte Prüfobjekte entfernen und keine Verzeichnisverweise verfolgen.
-
-## Aufbau und gezielte Wiederholung
-
-| Bereich | Einstieg |
+| If you want to … | Use |
 |---|---|
-| Markenname und Symbole | `assets/product.txt`, `assets/icon.rs`, `build.rs` |
-| Laufwerke und Metadaten | `src/fs.rs` und `src/fs/` |
-| Paralleler Scan und Zweigaktualisierung | `src/scan.rs` |
-| Index, Zuordnung und Auswahlrechnung | `src/model.rs` |
-| Tabellen, Filter, Segmente und Flächen | `src/query.rs`, `src/filter.rs`, `src/lens.rs` |
-| Offline-Daten, Vergleich und Export | `src/archive.rs` und `src/archive/` |
-| Oberfläche und Texte | `src/ui/`, `src/ui/de.rs`, `src/de.rs` |
-| Sollwerte und unabhängige Messungen | [Referenz](docs/Referenz.md), `tests/groundtruth/`, `tools/Benchmark.ps1` |
-| Zusätzliche Entwicklungsversuche nach Erzeugung einer Lastgruppe | `tools/Pufferprobe.ps1`, `tools/Linktest.ps1` |
-| Generierte große Indizes | [Labor](docs/Labor.md), `examples/labor.rs` |
-| Varianten und Geometrie | [Entwurf](docs/Entwurf.md), `tools/Entwurf.ps1` |
+| Find a single large file at any depth | **Largest files**, then **Show in Explorer** |
+| Find many small files that add up | **Follow largest branch** and the path lens |
+| Find large logs modified in a date range | **Ctrl+F** and `*.log min:100MiB from:2026-01-01 to:2026-12-31` |
+| Check whether hard links would keep space allocated | Select files or folders and press **Ctrl+P** |
+| See what changed | Save a snapshot with **Ctrl+S** and compare it with a later scan |
+| Explain a difference from Windows | Review **Issues** and open the status line for **Scan details** |
 
-`tools/Quellen.txt` bestimmt den Inhalt des Quellarchivs. `tools/Nachweise.txt` listet veröffentlichte Messdaten und Bildschirmfotos auf. Neue erforderliche Dateien bei Änderungen dort ergänzen. Die Testwerkzeuge, Konsolenprogramme und erzeugten Prüfobjekte sind für den Einsatz der portablen Anwendung entbehrlich.
+### How to read the path lens
+
+In the screenshot, **Users** accounts for 240 GiB of the 400 GiB scan. **Ben** accounts for 120 GiB, so its segment takes up half of the Users bar. The figure on the right shows 30% of the entire scan. Hover over a segment or use **F6** and the arrow keys to see both shares and the exact byte count.
+
+| [Zoomable treemap](docs/screenshots/Treemap.png) | [Snapshot comparison](docs/screenshots/Changes.png) |
+|:---:|:---:|
+| ![Treemap synchronized with the file table](docs/screenshots/Treemap.png) | ![Current and previous sizes with signed changes](docs/screenshots/Changes.png) |
+
+[Search example](docs/screenshots/Search.png) · [Largest files](docs/screenshots/Largest.png) · [Deutsche Oberfläche](docs/screenshots/Deutsch.png)
+
+## Measurements and privacy
+
+- **Size** is the logical length of the main file stream. **Allocated** includes measured alternate streams. **Unique size** counts an allocation once per volume and file ID across hard links.
+- An asterisk marks incomplete totals. Physical space that could become free is an estimate. Shared blocks, inaccessible folders and open files can affect it.
+- Scanning is read-only. RustyTree skips directory links and avoids recalling online-only files. It does not delete files or run selected programs.
+- Scans stay in memory until you save or export them. A `.tfg` snapshot is unencrypted and contains original paths. Anonymized exports retain sizes, timestamps and structure. Review them before sharing.
+
+### Verify the executable
+
+The repository includes a prebuilt **unsigned** Windows x64 executable. From the repository directory, compare its SHA-256 with the supplied checksum in PowerShell.
+
+```powershell
+$expected = (Get-Content -LiteralPath .\SHA256SUMS.txt -First 1).Split(' ')[0]
+if ((Get-FileHash -LiteralPath .\RustyTree.exe -Algorithm SHA256).Hash -ne $expected) {
+    throw 'RustyTree.exe checksum mismatch'
+}
+```
+
+The checksum checks file integrity. For an independent check, build from the sources below. A source-only ZIP intentionally omits the prebuilt executable.
+
+### Command line
+
+```powershell
+.\RustyTree.exe "C:\Projects"
+.\RustyTree.exe --lang=de "C:\Projects"
+.\RustyTree.exe --lang=en "D:\Scans\December.tfg"
+```
+
+A command-line language applies to that session only. Windows dialogs and system error messages may follow the operating system language.
+
+## Build from source
+
+Use the Rust MSVC toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml), MSVC x64 Build Tools and a Windows 11 SDK. Keep the hidden `.cargo` directory with the checkout. The default resource compiler path uses SDK 10.0.26100.0. Set the `RC` environment variable to the full path of `rc.exe` for another SDK.
+
+```powershell
+cargo build --release --locked --bin rustytree
+.\target\release\rustytree.exe
+```
+
+### Tests and packaging
+
+Run in **PowerShell 7.4+ x64** on a local NTFS volume with a normal, non-elevated interactive Windows account. The test tools use Rustfmt, Clippy, MSVC, `vswhere.exe`, Windows Explorer, and Windows UI Automation. Keep `TEMP` outside the project. Avoid semicolons in the test path.
+
+```powershell
+pwsh -NoLogo -NoProfile -File .\Build.ps1 -VerifyOnly
+```
+
+This creates isolated test data under `qa`, opens real program windows, tests both languages and the portable EXE in a read-only folder, validates package contents and rebuilds from the source ZIP. The verification build stays under `qa`. It is suitable for modified sources and for toolchains that produce different binaries.
+
+For the exact release toolchain, omit `-VerifyOnly`. The script then requires a binary matching the test report and writes versioned artifacts under `dist`. Optional flags can be combined.
+
+| Option | Effect |
+|---|---|
+| `-Offline` | Use an installed toolchain and cached Cargo dependencies. |
+| `-WithLoadTest` | Generate or reuse 1,000,000 real NTFS file paths and 1,020 folders, compare against the reference scanner and run 20 cancellation cycles. Reserve at least 12 GiB free. |
+| `-GitHub` | Create a local upload folder and a matching ZIP in `GitHub` after release verification. Nothing is uploaded. |
+
+The source list is maintained in [tools/Quellen.txt](tools/Quellen.txt). The release evidence is listed in [tools/Nachweise.txt](tools/Nachweise.txt). The [test report](docs/Pruefbericht.md) documents the measured environment and limitations. Technical notes on the [measurement model](docs/Messmodell.md), [file system](docs/Dateisystem.md), [snapshot format](docs/Bestand.md) and [reference scanner](docs/Referenz.md) are in German.
+
+## License
+
+[MIT](LICENSE) · [Third-party notices](docs/Lizenzen.txt)

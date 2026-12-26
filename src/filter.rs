@@ -12,7 +12,7 @@ use windows_sys::Win32::{
 pub const DAY: u64 = 864_000_000_000;
 
 fn day(s: &str) -> Result<u64, String> {
-    let error = crate::de::DATE;
+    let error = crate::i18n::date_hint();
     let parts = s
         .split(['-', '.'])
         .map(|p| p.parse::<u16>())
@@ -49,9 +49,9 @@ fn amount(s: &str) -> Result<u64, String> {
         "mb" => 1_000_000,
         "gb" => 1_000_000_000,
         "tb" => 1_000_000_000_000,
-        _ => return Err(crate::de::UNIT.into()),
+        _ => return Err(crate::i18n::unit().into()),
     };
-    let err = crate::de::AMOUNT;
+    let err = crate::i18n::amount();
     let (whole, frac) = s[..stop].split_once([',', '.']).unwrap_or((&s[..stop], ""));
     if frac.len() > 12
         || whole.is_empty()
@@ -69,7 +69,7 @@ fn amount(s: &str) -> Result<u64, String> {
         .checked_mul(mul)
         .ok_or(err)?;
     if !scaled.is_multiple_of(divisor) {
-        return Err(crate::de::FULL_BYTE.into());
+        return Err(crate::i18n::full_byte().into());
     }
     u64::try_from(scaled / divisor).map_err(|_| err.into())
 }
@@ -147,16 +147,16 @@ impl Filter {
                 }
                 let (key, value) = token.split_once(':').unwrap_or(("", &token));
                 if value.is_empty() {
-                    return Err(crate::de::missing(key));
+                    return Err(crate::i18n::missing(key));
                 }
                 match key {
-                    "typ" | "ext" => {
+                    "typ" | "ext" | "type" => {
                         for s in value.split(',') {
                             let ext = s.trim_start_matches('.');
                             if ext.is_empty() {
-                                return Err(crate::de::EXTENSION.into());
+                                return Err(crate::i18n::extension().into());
                             }
-                            f.ext.push(if s == "ohne" {
+                            f.ext.push(if matches!(s, "ohne" | "none") {
                                 String::new()
                             } else {
                                 ext.into()
@@ -166,15 +166,19 @@ impl Filter {
                     "pfad" | "path" => f.path.push(Pattern::new(&value.replace('/', r"\"))),
                     "min" => f.lo = Some(amount(value)?),
                     "max" => f.hi = Some(amount(value)?),
-                    "von" => f.from = Some(day(value)?),
-                    "bis" => {
-                        f.until = Some(day(value)?.checked_add(DAY).ok_or(crate::de::END_DATE)?)
+                    "von" | "from" => f.from = Some(day(value)?),
+                    "bis" | "to" => {
+                        f.until = Some(
+                            day(value)?
+                                .checked_add(DAY)
+                                .ok_or(crate::i18n::end_date())?,
+                        )
                     }
                     "" | "name" => f.words.push(Pattern::new(value)),
                     _ if token.contains(['\\', '/']) => {
                         f.path.push(Pattern::new(&token.replace('/', r"\")))
                     }
-                    _ => return Err(crate::de::unknown_filter(key)),
+                    _ => return Err(crate::i18n::unknown_filter(key)),
                 }
                 token.clear();
             } else {
@@ -182,12 +186,12 @@ impl Filter {
             }
         }
         if in_quotes {
-            return Err(crate::de::CLOSING_QUOTE.into());
+            return Err(crate::i18n::closing_quote().into());
         }
         if f.lo.zip(f.hi).is_some_and(|(lo, hi)| lo > hi)
             || f.from.zip(f.until).is_some_and(|(lo, hi)| lo >= hi)
         {
-            return Err(crate::de::RANGE.into());
+            return Err(crate::i18n::range().into());
         }
         Ok(f)
     }

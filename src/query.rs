@@ -2,6 +2,7 @@
 use crate::{
     archive::{self, Change, GroupRow},
     filter::{DAY, Filter},
+    i18n::{diagnostic, group_label},
     lens,
     model::{Index, Metric},
 };
@@ -289,7 +290,7 @@ fn bucket(index: &Index, key: u32, age: bool) -> String {
 
 fn check(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Relaxed) {
-        Err(crate::de::CANCELLED.into())
+        Err(crate::i18n::cancelled().into())
     } else {
         Ok(())
     }
@@ -312,7 +313,7 @@ fn order(
     let mut buffer = Vec::new();
     buffer
         .try_reserve_exact(rows.len())
-        .map_err(|_| crate::de::SORT_MEMORY)?;
+        .map_err(|_| crate::i18n::sort_memory())?;
     while width < rows.len() {
         for run in rows.chunks_mut(width * 2) {
             check(cancel)?;
@@ -472,13 +473,13 @@ pub fn project(
                 group.bytes = group
                     .bytes
                     .checked_add(n.value(v.metric))
-                    .ok_or(crate::de::GROUP_OVERFLOW)?;
+                    .ok_or(crate::i18n::group_overflow())?;
                 group.count += 1;
                 group.incomplete |= n.incomplete() || !n.known(v.metric);
                 r.total = r
                     .total
                     .checked_add(n.value(v.metric))
-                    .ok_or(crate::de::FILES_OVERFLOW)?;
+                    .ok_or(crate::i18n::files_overflow())?;
             }
             r.partial = dir.incomplete();
             order(
@@ -488,11 +489,11 @@ pub fn project(
                     let b = &r.groups[y.key as usize];
                     direction(match v.sort {
                         Column::Name if by_age => times[x.key as usize].cmp(&times[y.key as usize]),
-                        Column::Name => a.title.cmp(&b.title),
+                        Column::Name => group_label(&a.title).cmp(group_label(&b.title)),
                         Column::Files => a.count.cmp(&b.count),
                         _ => a.bytes.cmp(&b.bytes),
                     })
-                    .then_with(|| a.title.cmp(&b.title))
+                    .then_with(|| group_label(&a.title).cmp(group_label(&b.title)))
                 },
                 cancel,
             )?;
@@ -500,11 +501,24 @@ pub fn project(
         }
         Mode::Problems => {
             let needle = v.filter.to_lowercase();
+            // Translating compound messages in the comparator would allocate
+            // on each comparison. Only cache rendered labels for a cause sort.
+            let mut labels = Vec::new();
+            if v.sort == Column::Cause {
+                labels
+                    .try_reserve_exact(index.problems.len())
+                    .map_err(|_| crate::i18n::sort_memory())?;
+            }
             for (pos, problem) in index.problems.iter().enumerate() {
                 check(cancel)?;
+                let label = if v.sort == Column::Cause || !needle.is_empty() {
+                    diagnostic(&problem.message)
+                } else {
+                    std::borrow::Cow::Borrowed(problem.message.as_str())
+                };
                 if index.contains(v.focus, problem.node)
                     && (needle.is_empty()
-                        || problem.message.to_lowercase().contains(&needle)
+                        || label.to_lowercase().contains(&needle)
                         || index
                             .path(problem.node)
                             .to_string_lossy()
@@ -513,6 +527,9 @@ pub fn project(
                 {
                     push(pos as u32)
                 }
+                if v.sort == Column::Cause {
+                    labels.push(label);
+                }
             }
             order(
                 &mut r.rows,
@@ -520,7 +537,7 @@ pub fn project(
                     let a = &index.problems[x.key as usize];
                     let b = &index.problems[y.key as usize];
                     if v.sort == Column::Cause {
-                        direction(a.message.cmp(&b.message))
+                        direction(labels[x.key as usize].cmp(&labels[y.key as usize]))
                     } else {
                         compare(index, v, a.node, b.node)
                     }
@@ -530,7 +547,7 @@ pub fn project(
             return Ok(r);
         }
         Mode::Changes => {
-            let before = before.ok_or(crate::de::NO_BASELINE)?;
+            let before = before.ok_or(crate::i18n::no_baseline())?;
             r.changes = archive::compare_view(before, index, v.metric, cancel, v.today)
                 .map_err(|e| e.to_string())?;
             for pos in 0..r.changes.len() {
@@ -577,12 +594,12 @@ pub fn project(
                 matched[i] = true
             } else if matched[i] {
                 if n.overflowed() {
-                    return Err(crate::de::FOLDER_OVERFLOW.into());
+                    return Err(crate::i18n::folder_overflow().into());
                 }
                 r.total = r
                     .total
                     .checked_add(n.value(v.metric))
-                    .ok_or(crate::de::HITS_OVERFLOW)?;
+                    .ok_or(crate::i18n::hits_overflow())?;
                 r.partial |= n.incomplete();
             }
         }
@@ -590,12 +607,12 @@ pub fn project(
         for row in &r.rows {
             let n = index.node(row.key);
             if n.overflowed() {
-                return Err(crate::de::FOLDER_OVERFLOW.into());
+                return Err(crate::i18n::folder_overflow().into());
             }
             r.total = r
                 .total
                 .checked_add(n.value(v.metric))
-                .ok_or(crate::de::HITS_OVERFLOW)?;
+                .ok_or(crate::i18n::hits_overflow())?;
             r.partial |= n.incomplete() || !n.known(v.metric);
         }
     }

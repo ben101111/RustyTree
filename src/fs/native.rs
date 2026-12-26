@@ -1,5 +1,6 @@
 //! Windows-API-Grenze. Alle Handles gehören jeweils einem OwnedHandle.
 //! Alle Operationen laufen synchron, kein Puffer überlebt den Aufruf.
+use crate::diagnostics as diag;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
@@ -45,12 +46,8 @@ pub(super) struct File(OwnedHandle);
 /// Absolut mit NT-Präfix oder einzelner enumerierter Name relativ zum offenen
 /// Elternordner. Nur vorhandene Objekte öffnen, keine Nutzdaten anfordern.
 pub(super) fn open(parent: Option<&File>, name: &[u16], list: bool) -> io::Result<File> {
-    let len = u16::try_from(size_of_val(name)).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Pfad überschreitet das Windows-Limit",
-        )
-    })?;
+    let len = u16::try_from(size_of_val(name))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, diag::PATH_LONG))?;
     let unicode = UNICODE_STRING {
         Length: len,
         MaximumLength: len,
@@ -85,7 +82,7 @@ pub(super) fn open(parent: Option<&File>, name: &[u16], list: bool) -> io::Resul
         )
     };
     if status == STATUS_REPARSE_POINT_ENCOUNTERED {
-        return Err(io::Error::other("Verweis im Pfad – nicht verfolgt"));
+        return Err(io::Error::other(diag::PATH_LINK));
     }
     if status < 0 {
         // SAFETY: Reine Konvertierung des zurückgegebenen Statuswerts.
@@ -94,7 +91,7 @@ pub(super) fn open(parent: Option<&File>, name: &[u16], list: bool) -> io::Resul
         ));
     }
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
-        return Err(io::Error::other("Kein gültiges Dateihandle erhalten"));
+        return Err(io::Error::other(diag::INVALID_HANDLE));
     }
     // SAFETY: Exklusiver Besitz des von NtOpenFile erzeugten Handles.
     Ok(File(unsafe { OwnedHandle::from_raw_handle(raw) }))
@@ -174,11 +171,11 @@ impl File {
     /// nochmals beim Dekodieren der Liste geprüft.
     pub fn query(&self, class: FILE_INFO_BY_HANDLE_CLASS, data: &mut [u64]) -> io::Result<()> {
         let size =
-            u32::try_from(size_of_val(data)).map_err(|_| io::Error::other("Puffer zu groß"))?;
+            u32::try_from(size_of_val(data)).map_err(|_| io::Error::other(diag::LARGE_BUFFER))?;
         // Leere Antworten dürfen keinen alten Eintrag erneut liefern.
         // Wort 0 enthält StreamNameLength, Wort 7 FileNameLength.
         if data.len() < 8 {
-            return Err(io::Error::other("Puffer zu klein"));
+            return Err(io::Error::other(diag::SMALL_BUFFER));
         }
         data[0] = 0;
         if class != FileStreamInfo {

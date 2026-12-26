@@ -8,10 +8,12 @@
 [CmdletBinding()]
 param(
     [switch]$Offline,
-    [switch]$MitLastmessung,
+    [Alias('WithLoadTest')][switch]$MitLastmessung,
+    # Create an upload folder and a matching ZIP locally. No network upload.
+    [switch]$GitHub,
     # Entwicklungsdurchlauf ohne Behauptung, dass ein bestehender Prüfbericht
     # zur neu gebauten EXE gehört. Geprüfte Dateien verbleiben unter qa.
-    [switch]$Pruefstand
+    [Alias('VerifyOnly')][switch]$Pruefstand
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
@@ -20,6 +22,7 @@ $priorTarget=$env:CARGO_TARGET_DIR
 $priorPath=$env:Path
 $phase=1
 . "$root\tools\Paket.ps1"
+. "$root\tools\GitHub.ps1"
 
 function Invoke-BuildCommand([string]$Command,[string[]]$Arguments,[string]$LogName) {
     Write-Host "[$phase] $([IO.Path]::GetFileName($Command)) $($Arguments -join ' ')"
@@ -35,6 +38,7 @@ function Invoke-BuildCommand([string]$Command,[string[]]$Arguments,[string]$LogN
 
 Push-Location -LiteralPath $root
 try {
+    if($Pruefstand -and $GitHub){throw 'Use -GitHub only with an approved release build.'}
     if(!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64'){
         throw 'PowerShell 7 x64 für Windows erforderlich.'
     }
@@ -67,7 +71,7 @@ try {
     if ($temp.StartsWith(($root+'\'),[StringComparison]::OrdinalIgnoreCase)){
         throw 'Für den isolierten Nachbau muss TEMP außerhalb des Projekts liegen.'
     }
-    $rebuild=New-WorkFolder $temp ("Tiefgang Quellprüfung "+[Guid]::NewGuid().ToString('N'))
+    $rebuild=New-WorkFolder $temp ("RustyTree Quellprüfung "+[Guid]::NewGuid().ToString('N'))
     $testData=New-WorkFolder $run 'Daten'
     $env:CARGO_TARGET_DIR=New-WorkFolder $run 'Build'
     $release=Join-Path $env:CARGO_TARGET_DIR 'release'
@@ -78,7 +82,7 @@ try {
         $proof=@(Get-Content -LiteralPath "$root\tools\Nachweise.txt" -Encoding utf8)
         $srcNames+='docs/Pruefbericht.md'
         foreach($file in $proof){
-            if($file -notmatch '^(Bilder|Messwerte)/[A-Za-z0-9._-]+\.(png|csv|json|txt)$'){throw "Ungültiger Beleg $file"}
+            if($file -notmatch '^(screenshots|metrics)/[A-Za-z0-9._-]+\.(png|csv|json|txt)$'){throw "Ungültiger Beleg $file"}
             $srcNames+="docs/$file"
         }
     }
@@ -100,10 +104,10 @@ try {
     Invoke-BuildCommand $cargo (@('test')+$opts+@('--release','--all-targets','--no-fail-fast')) 'Rusttests.txt'
     Invoke-BuildCommand $cargo (@('test')+$opts+@('--release','--doc'))
     $phase=4
-    $build=@('build')+$opts+@('--release','--bin','tiefgang')
+    $build=@('build')+$opts+@('--release','--bin','rustytree')
     Invoke-BuildCommand $cargo ($build+@('--examples'))
     $app=Join-Path $stage $base
-    [IO.File]::Copy((Join-Path $release 'tiefgang.exe'),$app,$false)
+    [IO.File]::Copy((Join-Path $release 'rustytree.exe'),$app,$false)
     $image=& "$root\tools\Imports.ps1" -Exe $app -Version $ver
     $image|Format-List
     $image|ConvertTo-Json|Set-Content "$run\Programm.json" -Encoding utf8
@@ -114,6 +118,7 @@ try {
     $phase=5
     $portableFiles=[ordered]@{}
     $portableFiles[$base]=$app
+    $portableFiles['Guide.md']=$files['docs/Guide.md']
     $portableFiles['Bedienung.md']=$files['docs/Bedienung.md']
     $portableFiles['Lizenzen.txt']=$files['docs/Lizenzen.txt']
     $portablePath=Join-Path $stage $portable
@@ -129,7 +134,7 @@ try {
     try {
         $env:CARGO_TARGET_DIR=New-WorkFolder $run 'Zweiter Build'
         Invoke-BuildCommand $cargo $build
-        Assert-Identical $app "$env:CARGO_TARGET_DIR\release\tiefgang.exe"
+        Assert-Identical $app "$env:CARGO_TARGET_DIR\release\rustytree.exe"
         Write-Host "EXE aus entpacktem Quellarchiv ist bytegleich. SHA-256 $hash"
     }finally{
         $env:CARGO_TARGET_DIR=$firstTarget
@@ -181,17 +186,19 @@ try {
     & "$root\tools\UIA.ps1" -Exe $extractedExe | Tee-Object -FilePath "$run\UIA.txt" -Encoding utf8
     & "$root\tools\Bedienprobe.ps1" -Exe $extractedExe -Daten $sample -Labor $labor -Protokoll "$run\Desktop" -Lastbestand $large |
         Tee-Object -FilePath "$run\Bedienprobe.txt" -Encoding utf8
+    & "$root\tools\LanguageTest.ps1" -Exe $extractedExe -Daten $sample -Labor $labor -Protokoll "$run\Languages" -Lastbestand $large |
+        Tee-Object -FilePath "$run\Languages.txt" -Encoding utf8
     $phase=10
     $startMeasurements=foreach($n in 1..8){
-        & "$root\tools\Desktop.ps1" -Exe $extractedExe -Workload start -OutDir "$run\Start"
+        & "$root\tools\Desktop.ps1" -Exe $extractedExe -Language en -Workload start -OutDir "$run\Start"
     }
     if(@($startMeasurements).Count -ne 8){throw 'Unvollständige Startmessung.'}
     $startMeasurements|Export-Csv -Encoding utf8 -LiteralPath "$run\Start.csv" -NoClobber
     $startMeasurements|Format-Table -AutoSize
-    & "$root\tools\Desktop.ps1" -Exe $extractedExe -Workload "$labor\Million.tfg" -OutDir "$run\Synthetisch" -Small $small
+    & "$root\tools\Desktop.ps1" -Exe $extractedExe -Language en -Workload "$labor\Million.tfg" -OutDir "$run\Synthetisch" -Small $small
     if($MitLastmessung){
         $phase=11
-        & "$root\tools\Desktop.ps1" -Exe $extractedExe -Workload $large -OutDir "$run\NTFS" -Small $small -Cycles 20
+        & "$root\tools\Desktop.ps1" -Exe $extractedExe -Language en -Workload $large -OutDir "$run\NTFS" -Small $small -Cycles 20
         $profile=@(& "$root\tools\Benchmark.ps1" -OhneBuild -Ziel alles -Durchlaeufe 3 -Ausgabe "$run\Referenz.csv")
         if($profile.Count -ne 6 -or @($profile | Where-Object {$_.Dateien -ne 1000000 -or $_.Ordner -ne 1020}).Count){
             throw 'Die Messung muss exakt 1.000.000 Dateien und 1.020 Ordner für beide Verfahren enthalten.'
@@ -226,10 +233,15 @@ try {
     Test-HashManifest $stage $names
     Remove-TestSources $temp $rebuild $initial
     if(!$Pruefstand) {
-        $dest=New-WorkFolder $root 'dist' -AllowExisting
+        $dist=New-WorkFolder $root 'dist' -AllowExisting
+        $dest=New-WorkFolder $dist $name -AllowExisting
         Copy-Delivery $stage $dest $names
         Assert-Identical (Join-Path $dest $base) $extractedExe
         Write-Host "Geprüfte Lieferung in $dest"
+        if($GitHub){
+            $phase=13
+            New-GitHubFolder -Root $root -Run $run -Product $product -Sources $files -Initial $initial -Executable $extractedExe -Expected $hash
+        }
     }else{
         Write-Host "Prüfstand erfolgreich in $stage"
     }

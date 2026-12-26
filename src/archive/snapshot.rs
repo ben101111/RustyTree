@@ -3,6 +3,7 @@
 //! See docs/Bestand.md for the format and resource bounds.
 use super::{BUFFER, check, document_path, invalid, no_memory, validate_names, write_new};
 use crate::fs::{Entry, Volume};
+use crate::i18n::diagnostic;
 use crate::model::{Identity, Index};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
@@ -27,11 +28,21 @@ const IDENTITY: u8 = 4;
 const SKIPPED: u8 = 8;
 const KIND: u8 = 16;
 const MAX_PATH_UNITS: usize = 32767;
-const BAD: &str = "Ungültige oder beschädigte Bestandsdatei";
-const MEMORY: &str = "Zu wenig freier Speicher für diese Bestandsdatei";
+
+fn invalid_snapshot() -> io::Error {
+    invalid(crate::i18n::invalid_snapshot())
+}
+
+fn insufficient_memory() -> io::Error {
+    io::Error::new(io::ErrorKind::OutOfMemory, crate::i18n::snapshot_memory())
+}
+
+fn index_error(message: String) -> io::Error {
+    io::Error::other(diagnostic(&message).into_owned())
+}
 
 fn guard(condition: bool) -> io::Result<()> {
-    condition.then_some(()).ok_or_else(|| invalid(BAD))
+    condition.then_some(()).ok_or_else(invalid_snapshot)
 }
 
 // CRC-32/ISO-HDLC checks accidental damage only. A matching checksum is
@@ -105,7 +116,7 @@ impl<W: Write> Encoder<W> {
     }
 
     fn count(&mut self, length: usize) -> io::Result<()> {
-        let n = u16::try_from(length).map_err(|_| invalid("Text zu lang für Bestandsdatei"))?;
+        let n = u16::try_from(length).map_err(|_| invalid(crate::i18n::snapshot_text()))?;
         self.raw(&n.to_le_bytes())
     }
 
@@ -177,7 +188,7 @@ impl<R: Read> Decoder<R> {
         match self.raw::<1>()?[0] {
             0 => Ok(false),
             1 => Ok(true),
-            _ => Err(invalid(BAD)),
+            _ => Err(invalid_snapshot()),
         }
     }
 
@@ -198,7 +209,7 @@ impl<R: Read> Decoder<R> {
         let mut buf = vec![0; self.word()? as usize];
         self.0.read_exact(&mut buf)?;
         guard(!buf.contains(&0))?;
-        String::from_utf8(buf).map_err(|_| invalid(BAD))
+        String::from_utf8(buf).map_err(|_| invalid_snapshot())
     }
 
     fn wide(&mut self) -> io::Result<Vec<u16>> {
@@ -335,8 +346,8 @@ fn check_entry(
 fn encode(out: impl Write, index: &Index, cancel: &AtomicBool) -> io::Result<()> {
     let mut sum = Checksum { out, crc: u32::MAX };
     let mut dst = Encoder(BufWriter::with_capacity(BUFFER, &mut sum));
-    let entries = u32::try_from(index.nodes.len()).map_err(|_| invalid(BAD))?;
-    let problems = u32::try_from(index.problems.len()).map_err(|_| invalid(BAD))?;
+    let entries = u32::try_from(index.nodes.len()).map_err(|_| invalid_snapshot())?;
+    let problems = u32::try_from(index.problems.len()).map_err(|_| invalid_snapshot())?;
     guard(entries > 0 && root_ok(&index.root))?;
     let units = validate_names(index, cancel)?;
     dst.raw(MAGIC)?;
@@ -379,8 +390,8 @@ fn encode(out: impl Write, index: &Index, cancel: &AtomicBool) -> io::Result<()>
     sum.out.write_all(&(!sum.crc).to_le_bytes())
 }
 
-/// Speichert immer den gesamten abgeschlossenen Scan, unabhängig von der Ansicht.
-/// Legt eine neue Datei an. Überschreibt weder Bestand noch Quelldateien.
+/// Save the full completed scan regardless of the current view.
+/// Always create a new file to keep previous snapshots and source files safe.
 pub fn save(path: &Path, index: &Index, cancel: &AtomicBool) -> io::Result<()> {
     complete(index)?;
     write_new(path, cancel, |out| encode(out, index, cancel))
@@ -389,7 +400,7 @@ pub fn save(path: &Path, index: &Index, cancel: &AtomicBool) -> io::Result<()> {
 pub(super) fn complete(index: &Index) -> io::Result<()> {
     if index.cancelled || index.ended == 0 || index.started > index.ended || index.nodes.is_empty()
     {
-        Err(invalid("Ein abgeschlossener Scan ist erforderlich"))
+        Err(invalid(crate::i18n::completed_scan()))
     } else {
         Ok(())
     }
@@ -412,9 +423,7 @@ fn decode(file: impl Read, len: u64, cancel: &AtomicBool) -> io::Result<Index> {
     let mut src = Decoder(file);
     guard(&src.raw::<8>()? == MAGIC)?;
     if src.word()? != VERSION || src.word()? != METHOD || src.dword()? != 0 {
-        return Err(invalid(
-            "Unbekannte Bestandsversion, Messmethode oder Filter",
-        ));
+        return Err(invalid(crate::i18n::snapshot_version()));
     }
     let entries = src.dword()?;
     let problems = src.dword()?;
@@ -429,7 +438,7 @@ fn decode(file: impl Read, len: u64, cancel: &AtomicBool) -> io::Result<Index> {
         .saturating_mul(2)
         .saturating_add(288 * u64::from(entries) + 64 * u64::from(problems));
     if required > budget()? {
-        return Err(io::Error::new(io::ErrorKind::OutOfMemory, MEMORY));
+        return Err(insufficient_memory());
     }
     let started = src.qword()?;
     let ended = src.qword()?;
@@ -448,7 +457,7 @@ fn decode(file: impl Read, len: u64, cancel: &AtomicBool) -> io::Result<Index> {
     }
     index
         .reserve(entries as usize - 1, units as usize)
-        .map_err(io::Error::other)?;
+        .map_err(index_error)?;
     index
         .problems
         .try_reserve_exact(problems as usize)
@@ -464,7 +473,7 @@ fn decode(file: impl Read, len: u64, cancel: &AtomicBool) -> io::Result<Index> {
         if id == 0 {
             index.set_root(e);
         } else {
-            let inserted = index.push(parent, e).map_err(io::Error::other)?;
+            let inserted = index.push(parent, e).map_err(index_error)?;
             guard(inserted == id)?;
         }
     }
@@ -498,13 +507,13 @@ fn verify(mut file: impl Read, mut len: u64, cancel: &AtomicBool) -> io::Result<
     let mut sum = [0u8; 4];
     file.read_exact(&mut sum)?;
     if u32::from_le_bytes(sum) != !crc {
-        return Err(invalid("Prüfsumme der Bestandsdatei stimmt nicht"));
+        return Err(invalid(crate::i18n::checksum_mismatch()));
     }
     Ok(())
 }
 
-/// Lädt offline. Eine unveränderliche Datei wird zunächst geprüft, anschließend
-/// als Baum validiert. Aggregate und Linkzuordnung entstehen erneut im Modell.
+/// Load offline. Verify the file before validating its tree. The model
+/// recomputes totals and assigns hard links independently of display language.
 pub fn load(path: &Path, cancel: &AtomicBool) -> io::Result<Index> {
     check(cancel)?;
     document_path(path)?;
@@ -513,9 +522,7 @@ pub fn load(path: &Path, cancel: &AtomicBool) -> io::Result<Index> {
         | FILE_ATTRIBUTE_RECALL_ON_OPEN;
     let metadata = std::fs::symlink_metadata(path)?;
     if !metadata.is_file() || metadata.file_attributes() & remote != 0 {
-        return Err(invalid(
-            "Bitte eine lokal verfügbare, reguläre Bestandsdatei wählen",
-        ));
+        return Err(invalid(crate::i18n::local_snapshot()));
     }
     let mut file = OpenOptions::new()
         .read(true)
@@ -528,7 +535,7 @@ pub fn load(path: &Path, cancel: &AtomicBool) -> io::Result<Index> {
     guard(meta.is_file() && meta.file_attributes() & remote == 0 && meta.len() >= 4 + 48 + 31)?;
     let len = meta.len() - 4;
     if len > budget()? / 2 {
-        return Err(io::Error::new(io::ErrorKind::OutOfMemory, MEMORY));
+        return Err(insufficient_memory());
     }
     let mut magic = [0u8; 8];
     file.read_exact(&mut magic)?;
@@ -543,7 +550,7 @@ pub fn load(path: &Path, cancel: &AtomicBool) -> io::Result<Index> {
     )
     .map_err(|e| {
         if e.kind() == io::ErrorKind::UnexpectedEof {
-            invalid(BAD)
+            invalid_snapshot()
         } else {
             e
         }

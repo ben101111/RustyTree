@@ -41,7 +41,7 @@ try {
 $app = @($meta.packages | Where-Object { $_.id -eq $meta.resolve.root })
 if ($app.Count -ne 1 -or $app[0].version -ne $Version -or $app[0].license -ne 'MIT' -or
     $meta.packages.Count -ne 3 -or $entries.Count -ne 4 -or
-    -not $license.Contains('Tiefgang-Projekt') -or -not $license.Contains('UNICODE LICENSE V3') -or
+    -not $license.Contains('RustyTree Project') -or -not $license.Contains('UNICODE LICENSE V3') -or
     -not $license.Contains('LLVM Exceptions to the Apache 2.0 License')) {
     throw 'Cargo.lock, Produktversion oder Lizenzangaben prüfen.'
 }

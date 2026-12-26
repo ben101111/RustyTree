@@ -1,5 +1,5 @@
-//! Lokale Bestandsdateien und Berichte. Nur auf ausdrücklichen Benutzerwunsch
-//! aus einem Hintergrundthread aufrufen. Kein Datenpfad im Index wird geöffnet.
+//! Local snapshots and reports. The UI starts this work on a background
+//! thread at the user's request. No path stored in the index is opened.
 mod comparison;
 mod report;
 mod snapshot;
@@ -9,6 +9,7 @@ pub use comparison::{Change, ChangeKind, compare};
 pub use report::{Format, GroupRow, Scope, export};
 pub use snapshot::{load, save};
 
+use crate::i18n::{cancelled, text};
 use crate::model::Index;
 use std::fs::{File, OpenOptions};
 
@@ -26,7 +27,7 @@ const BUFFER: usize = 128 * 1024;
 
 fn check(cancel: &AtomicBool) -> io::Result<()> {
     if cancel.load(Ordering::Relaxed) {
-        Err(io::Error::new(io::ErrorKind::Interrupted, "Abgebrochen"))
+        Err(io::Error::new(io::ErrorKind::Interrupted, cancelled()))
     } else {
         Ok(())
     }
@@ -37,7 +38,7 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 fn no_memory(_: std::collections::TryReserveError) -> io::Error {
-    io::Error::new(io::ErrorKind::OutOfMemory, "Zu wenig Speicher")
+    io::Error::new(io::ErrorKind::OutOfMemory, crate::i18n::low_memory())
 }
 
 /// Validate exact native sibling names under one directory at a time.
@@ -57,7 +58,7 @@ fn children<'a>(
     for child in index.children(id) {
         check(cancel)?;
         if map.insert(index.name(child), child).is_some() {
-            return Err(invalid("Ein Pfad kommt mehrfach im Bestand vor"));
+            return Err(invalid(crate::i18n::snapshot_duplicate()));
         }
     }
     Ok(map)
@@ -74,7 +75,7 @@ fn validate_names(index: &Index, cancel: &AtomicBool) -> io::Result<u32> {
             children(index, i as u32, cancel)?;
         }
     }
-    u32::try_from(units).map_err(|_| invalid("Zu viele Namenszeichen"))
+    u32::try_from(units).map_err(|_| invalid(crate::i18n::too_many_names()))
 }
 
 fn device_name(name: &str) -> bool {
@@ -98,8 +99,8 @@ fn device_name(name: &str) -> bool {
         })
 }
 
-/// Keine Geräte, Named Pipes oder Datenströme als Ziel. Insbesondere wäre
-/// "Datei:Bericht" trotz CREATE_NEW eine Änderung an einer vorhandenen Datei.
+/// Reject devices, named pipes and alternate streams. Opening "file:report"
+/// would change an existing file even with CREATE_NEW.
 fn document_path(path: &Path) -> io::Result<()> {
     if path.file_name().is_none()
         || path.components().any(|part| match part {
@@ -119,7 +120,7 @@ fn document_path(path: &Path) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Bitte eine reguläre Datei wählen",
+            crate::i18n::regular_file(),
         ));
     }
     Ok(())
@@ -141,7 +142,10 @@ fn write_new(
         .map_err(|e| match e.kind() {
             io::ErrorKind::AlreadyExists => io::Error::new(
                 e.kind(),
-                "Datei existiert bereits. Bitte einen anderen Namen wählen.",
+                text(
+                    "This file already exists. Choose a different name.",
+                    "Datei existiert bereits. Bitte einen anderen Namen wählen.",
+                ),
             ),
             _ => e,
         })?;
@@ -152,9 +156,9 @@ fn write_new(
         check(cancel)
     })();
     if let Err(e) = result {
-        // SAFETY: File hält das exklusive, eben erzeugte Handle mit DELETE.
-        // Der synchrone Aufruf borgt genau diese Struktur für seine Dauer.
-        // Kein Pfad wird für die Bereinigung ein zweites Mal aufgelöst.
+        // SAFETY: File owns the new exclusive handle with DELETE rights.
+        // The synchronous call borrows this struct only for its duration.
+        // Cleanup never resolves the destination path a second time.
         let info = FILE_DISPOSITION_INFO { DeleteFile: true };
         let success = unsafe {
             SetFileInformationByHandle(
@@ -167,7 +171,13 @@ fn write_new(
         if success == 0 {
             return Err(io::Error::new(
                 e.kind(),
-                format!("{e} · Unvollständige Ausgabedatei prüfen"),
+                format!(
+                    "{e} · {}",
+                    text(
+                        "Check the incomplete output file",
+                        "Unvollständige Ausgabedatei prüfen"
+                    )
+                ),
             ));
         }
         return Err(e);
@@ -181,7 +191,8 @@ mod tests {
     #[test]
     fn simulated_disk_full_removes_only_the_new_file() -> io::Result<()> {
         let dir = std::env::temp_dir().join(format!(
-            "Tiefgang-Volume-{}-{}",
+            "{}-Volume-{}-{}",
+            crate::PRODUCT,
             std::process::id(),
             crate::model::now()
         ));

@@ -20,7 +20,7 @@ fn main() {
         out.join("app.rc"),
         format!(
             r#"#pragma code_page(65001)
-LANGUAGE 7,1
+LANGUAGE 9,1
 1 24 "app.manifest"
 1 ICON "app.ico"
 1 VERSIONINFO
@@ -34,9 +34,9 @@ FILESUBTYPE 0
 BEGIN
  BLOCK "StringFileInfo"
  BEGIN
-  BLOCK "040704B0"
+  BLOCK "040904B0"
   BEGIN
-   VALUE "FileDescription", "{product} – Speicherplatzanalyse\0"
+   VALUE "FileDescription", "{product} – Disk space analyzer\0"
    VALUE "FileVersion", "{version}.0\0"
    VALUE "ProductName", "{product}\0"
    VALUE "ProductVersion", "{version}\0"
@@ -46,7 +46,7 @@ BEGIN
  END
  BLOCK "VarFileInfo"
  BEGIN
-  VALUE "Translation", 0x407, 1200
+  VALUE "Translation", 0x409, 1200
  END
 END
 "#
@@ -64,8 +64,8 @@ END
         .expect("Windows SDK 10.0.26100.0 oder RC setzen");
     assert!(status.success(), "rc.exe failed");
     println!(
-        "cargo:rustc-link-arg-bin=tiefgang={}",
+        "cargo:rustc-link-arg-bin=rustytree={}",
         out.join("app.res").display()
     );
-    println!("cargo:rustc-link-arg-bin=tiefgang=/MANIFEST:NO");
+    println!("cargo:rustc-link-arg-bin=rustytree=/MANIFEST:NO");
 }

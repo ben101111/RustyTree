@@ -161,15 +161,24 @@ pub fn popup(
     pos: POINT,
     chosen: impl FnOnce(&mut App, usize) + 'static,
 ) {
+    popup_checked(owner, items, pos, None, chosen)
+}
+pub fn popup_checked(
+    owner: HWND,
+    items: &[(usize, &str)],
+    pos: POINT,
+    checked: Option<usize>,
+    chosen: impl FnOnce(&mut App, usize) + 'static,
+) {
     let labels: Vec<_> = items.iter().map(|&(id, s)| (id, s.to_owned())).collect();
     defer(owner, move || {
-        let id = track(owner, &labels, pos);
+        let id = track(owner, &labels, pos, checked);
         if id != 0 {
             access(|a| chosen(a, id));
         }
     });
 }
-fn track(owner: HWND, items: &[(usize, String)], pos: POINT) -> usize {
+fn track(owner: HWND, items: &[(usize, String)], pos: POINT, checked: Option<usize>) -> usize {
     // SAFETY: The menu is populated synchronously and destroyed once the
     // modal tracking loop returns. String buffers are copied by the system.
     unsafe {
@@ -180,7 +189,13 @@ fn track(owner: HWND, items: &[(usize, String)], pos: POINT) -> usize {
         for &(id, ref label) in items {
             AppendMenuW(
                 menu,
-                if id == 0 { MF_SEPARATOR } else { MF_STRING },
+                if id == 0 {
+                    MF_SEPARATOR
+                } else if Some(id) == checked {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING
+                },
                 id,
                 wide(label).as_ptr(),
             );
@@ -232,7 +247,7 @@ pub fn browse(owner: HWND) -> Option<PathBuf> {
     // the COM allocator. The destination length is in UTF-16 units.
     unsafe {
         let mut name = [0u16; 260];
-        let title = wide(word::FOLDER_TITLE);
+        let title = wide(word::folder_title());
         let b = BROWSEINFOW {
             hwndOwner: owner,
             pszDisplayName: name.as_mut_ptr(),

@@ -1,4 +1,4 @@
-Tiefgang · Lizenzen und Urheberrecht
+RustyTree · Lizenzen und Urheberrecht
 ===================================
 
 1. Anwendung und eigene Ressourcen
@@ -6,7 +6,7 @@ Tiefgang · Lizenzen und Urheberrecht
 
 MIT License
 
-Copyright (c) 2026 Tiefgang-Projekt
+Copyright (c) 2026 RustyTree Project
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
@@ -48,7 +48,7 @@ beide die MIT-Lizenz verwendet. Ihr übereinstimmender Lizenztext folgt.
 3. Windows und C-Laufzeit
 -------------------------
 
-Tiefgang verwendet die Systembibliotheken von Windows und bindet Teile
+RustyTree verwendet die Systembibliotheken von Windows und bindet Teile
 der C-Laufzeit statisch ein. Das Paket enthält weder separate Microsoft-
 DLLs noch das SDK, die Build Tools oder ein Laufzeit-Installationspaket.
 Für Microsoft-Komponenten gelten die jeweiligen Microsoft-Bedingungen.

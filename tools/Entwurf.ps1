@@ -25,7 +25,7 @@ foreach ($variant in 'A','B') {
   }
   $path='C:\Daten\Standorte\Niederlassung Hamburg\Benutzer\Ben\Projekte\2026\Angebote'
   Box 0 0 911 32 '#EEF2F5'
-  Txt 'Tiefgang' 11 6 260
+  Txt 'RustyTree' 11 6 260
   Txt '─        □         ×' 790 5 120
   Txt '←    →    ↑' 12 41 92
   Box 103 37 537 29 '#F3F6F8'

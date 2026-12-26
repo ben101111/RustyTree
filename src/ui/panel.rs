@@ -1,5 +1,5 @@
 use super::*;
-use tiefgang::lens::{Segment, Target};
+use rustytree::lens::{Segment, Target};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Spot {
     Dir(u32),
@@ -53,24 +53,27 @@ impl Panels {
                     continue;
                 }
                 SetWindowSubclass(w, Some(subclass), id, id);
-                if matches!(id, LIST | PATH | FILTER) {
-                    continue;
-                }
-                let name = match id {
-                    BACK => word::BACK_TIP,
-                    FORWARD => word::NEXT_TIP,
-                    UP => word::UP_TIP,
-                    REFRESH => word::REFRESH_TIP,
-                    FIND => word::FIND_TIP,
-                    MENU => word::MENU_TIP,
-                    STATUS => word::DETAILS,
-                    LENS_MODE => word::LENS_TIP,
-                    CAPTION => word::INFO_TIP,
-                    _ => BUTTONS.iter().find(|x| x.0 == id).map_or("", |x| x.1),
-                };
-                s.tip(window, id, w, name, true);
             }
+            s.label_tips(window, controls, true);
             s
+        }
+    }
+    pub fn label_tips(&mut self, window: HWND, controls: &[HWND], create: bool) {
+        for (id, label) in buttons() {
+            let name = match id {
+                BACK => word::back_tip(),
+                FORWARD => word::next_tip(),
+                UP => word::up_tip(),
+                REFRESH => word::refresh_tip(),
+                FIND => word::find_tip(),
+                MENU => word::menu_tip(),
+                STATUS => word::details(),
+                LENS_MODE => word::lens_tip(),
+                CAPTION => word::info_tip(),
+                LANGUAGE => word::language_tip(),
+                _ => label,
+            };
+            self.tip(window, id, controls[id], name, create);
         }
     }
     fn tip(&mut self, window: HWND, id: usize, w: HWND, text: &str, create: bool) {
@@ -247,36 +250,36 @@ impl App {
         let i = self.index.as_ref()?;
         let root = i.path(self.view.focus).display().to_string();
         let s = match &self.view.mode {
-            Mode::Age => word::AGE_CAPTION.into(),
-            Mode::Types => word::TYPE_CAPTION.into(),
-            Mode::Members(label, _) => format!(template!(MEMBERS_CAPTION), label),
-            Mode::Direct => word::DIRECT_CAPTION.into(),
-            Mode::More(_) => word::MORE_CAPTION.into(),
-            Mode::Links(_) => word::LINKS_CAPTION.into(),
-            Mode::Search => format!(
-                template!(SEARCH_CAPTION),
+            Mode::Age => word::age_caption().into(),
+            Mode::Types => word::type_caption().into(),
+            Mode::Members(label, _) => phrase!(MEMBERS_CAPTION, i18n::group_label(label)),
+            Mode::Direct => word::direct_caption().into(),
+            Mode::More(_) => word::more_caption().into(),
+            Mode::Links(_) => word::links_caption().into(),
+            Mode::Search => phrase!(
+                SEARCH_CAPTION,
                 root,
-                number(self.count() as u64),
+                match_count(self.count()),
                 bytes(self.result.total, self.exact),
                 if self.result.partial { " *" } else { "" }
             ),
-            Mode::Problems => format!(template!(PROBLEMS_CAPTION), root),
+            Mode::Problems => phrase!(PROBLEMS_CAPTION, root),
             Mode::Changes if self.view.today => {
-                format!(template!(TODAY_CAPTION), number(self.count() as u64))
+                phrase!(TODAY_CAPTION, match_count(self.count()))
             }
-            Mode::Changes => format!(
-                template!(CHANGE_CAPTION),
+            Mode::Changes => phrase!(
+                CHANGE_CAPTION,
                 date(self.comparison.as_ref()?.ended),
                 date(i.ended),
                 change_count(self.count())
             ),
-            Mode::Map if rect(self.window).right < self.px(680) => word::MAP_SHORT.into(),
-            Mode::Map => word::MAP_CAPTION.into(),
+            Mode::Map if rect(self.window).right < self.px(680) => word::map_short().into(),
+            Mode::Map => word::map_caption().into(),
             _ if self.panel.route.len() > 1
                 && self.panel.route.last() == Some(&self.view.focus) =>
             {
-                format!(
-                    template!(FOLLOW_CAPTION),
+                phrase!(
+                    FOLLOW_CAPTION,
                     self.panel
                         .route
                         .iter()
@@ -309,8 +312,8 @@ impl App {
             .get(row as usize)
             .filter(|_| self.view.mode.individual())
             .map(|r| r.key);
-        let name = format!(
-            template!(LENS_LABEL),
+        let name = phrase!(
+            LENS_LABEL,
             index.title(self.view.focus),
             share(
                 index.node(self.view.focus).value(self.view.metric),
@@ -473,11 +476,11 @@ impl App {
             d.fill(bar, c.band);
             if level.total == 0 {
                 let desc = if index.node(level.dir).incomplete() {
-                    word::UNCLEAR
+                    word::unclear()
                 } else if level.segments.is_empty() {
-                    word::EMPTY_FOLDER
+                    word::empty_folder()
                 } else {
-                    word::ZERO_FOLDER
+                    word::zero_folder()
                 };
                 d.text(inset(bar, 4, 0), desc, &s.regular, c.muted, DT_END_ELLIPSIS);
             }
@@ -588,7 +591,7 @@ impl App {
         let w = (r.right - 2 * edge).max(0);
         let h = (r.bottom - self.px(2)).max(0);
         if self.result.tiles.is_empty() {
-            d.text(r, word::EMPTY_MAP, &s.regular, c.muted, DT_CENTER);
+            d.text(r, word::empty_map(), &s.regular, c.muted, DT_CENTER);
         }
         for (j, tile) in self.result.tiles.iter().enumerate() {
             let b = RECT {
@@ -656,14 +659,14 @@ impl App {
     }
     fn describe_spot(&self, spot: Spot) -> String {
         let Some(i) = self.index.as_deref() else {
-            return word::ROOT.into();
+            return word::root().into();
         };
         let (dir, seg) = match spot {
-            Spot::Older => return word::PARENTS.into(),
-            Spot::Edit => return word::PATH_TIP.into(),
+            Spot::Older => return word::parents().into(),
+            Spot::Edit => return word::path_tip().into(),
             Spot::Dir(id) => {
-                return format!(
-                    template!(SCAN_SHARE),
+                return phrase!(
+                    SCAN_SHARE,
                     i.path(id).display(),
                     share(
                         i.node(id).value(self.view.metric),
@@ -688,8 +691,8 @@ impl App {
         } else {
             format!("{} · {}", i.path(dir).display(), seg.label(i))
         };
-        format!(
-            template!(SEGMENT_TIP),
+        phrase!(
+            SEGMENT_TIP,
             path,
             bytes(seg.value, true),
             if seg.partial { " *" } else { "" },

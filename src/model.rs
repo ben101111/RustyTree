@@ -33,9 +33,9 @@ pub enum Metric {
 impl Metric {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Logical => crate::de::LOGICAL,
-            Self::Allocated => crate::de::ALLOCATED,
-            Self::Unique => crate::de::UNIQUE,
+            Self::Logical => crate::i18n::logical(),
+            Self::Allocated => crate::i18n::allocated(),
+            Self::Unique => crate::i18n::unique(),
         }
     }
 }

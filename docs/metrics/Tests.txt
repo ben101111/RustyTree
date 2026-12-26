@@ -1,0 +1,196 @@
+RustyTree 1.1.0 | Windows 11 x64 | release | SHA-256 3b3b11b3d0a8300b0f76ab0cd0fe1ff6dc943fcb2a546df571e8aebee326311f
+
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-pc-windows-msvc
+release: 1.100.1
+LLVM version: 23.1.5
+running 25 tests
+test diagnostics::tests::diagnostics_cover_scan_and_model_errors ... ok
+test diagnostics::tests::diagnostics_recognise_saved_link_types_and_reasons ... ok
+test fs::links::tests::remote_and_other_volume_targets_are_never_probed ... ok
+test fs::links::tests::simulated_cloud_is_left_closed ... ok
+test fs::source::tests::no_eager_checks_on_network_or_indirect_drives ... ok
+test format::tests::numbers_dates_and_shares_follow_language ... ok
+test diagnostics::tests::diagnostics_search_and_sort_use_displayed_text_without_changing_the_index ... ok
+test fs::links::tests::mountpoint_format ... ok
+test fs::records::tests::rejects_bad_lengths_and_offsets ... ok
+test diagnostics::tests::diagnostics_preserve_windows_errors_and_combined_messages ... ok
+test diagnostics::tests::diagnostics_never_guess_at_unknown_text_or_paths ... ok
+test fs::tests::source_paths_preserve_names ... ok
+test fs::tests::metadata_handles_and_quota ... ok
+test i18n::tests::current_error_can_be_relabelled_in_both_directions ... ok
+test i18n::tests::language_is_local_to_each_operation ... ok
+test fs::tests::exclusive_directory_is_reported ... ok
+test fs::tests::native_name_roundtrip_and_exclusive_writer ... ok
+test fs::tests::enumerate_checks_parent_and_can_stop ... ok
+test fs::tests::all_directory_formats_return_the_same_files ... ok
+test scan::tests::simulated_stuck_driver_cannot_serialize_the_next_local_scan ... ok
+test archive::tests::simulated_disk_full_removes_only_the_new_file ... ok
+test scan::tests::simulated_disconnection_does_not_turn_stored_names_into_deletions ... ok
+test query::native_path_order_for_all_component_pairs ... ok
+test fs::tests::ads_buffer_expands_and_directory_stream_counts ... ok
+test fs::tests::detects_directory_mutation ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+
+running 1 test
+test ui::language::tests::language_override_is_optional_and_preserves_the_path ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 12 tests
+test inaccessible_second_scan_is_not_a_deletion_then_retry ... ok
+test hardlinks_deterministic_with_partial_refresh_and_external_name ... ok
+test changed_directory_identity_before_descent_never_includes_replacement ... ok
+test move_into_refreshed_branch_does_not_duplicate_single_link_bytes ... ok
+test newly_linked_outside_name_cannot_retain_an_obsolete_free_estimate ... ok
+test changed_lengths_survive_snapshot_roundtrip_and_report_signed_deltas ... ok
+test pause_resume_and_cancel_while_starting_a_different_root ... ok
+test refresh_rechecks_a_missing_or_replaced_name_outside_the_branch ... ok
+test offline_filters_grouping_and_drilldown_match_fixture ... ok
+test native_names_and_non_executing_reports ... ok
+test selected_nested_branches_agree_with_independent_hardlink_sets ... ok
+test ntfs_manifest_including_sparse_compression_streams_wide_deep_and_junctions ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.99s
+
+
+running 19 tests
+test missing_subtrees_never_imply_freed_bytes ... ok
+test same_file_id_alone_is_not_proof_of_a_move ... ok
+test identity_gap_does_not_invalidate_logical_lengths ... ok
+test hardlink_reassignment_differs_from_growth ... ok
+test signed_deltas_250_minus_40_and_path_matching_across_different_orders ... ok
+test today_includes_large_unchanged_files_and_retains_keys ... ok
+test localized_errors_retain_their_machine_readable_error_kinds ... ok
+test different_privileges_roots_volumes_and_cancelled_scans_are_rejected ... ok
+test invalid_report_cleans_only_its_own_output_and_rejects_alt_streams ... ok
+test translated_groups_keep_extensions_and_exact_byte_totals ... ok
+test buffered_snapshot_round_trip ... ok
+test offline_round_trip_native_names_links_streams_gaps_and_volume ... ok
+test genuine_ntfs_scan_can_be_reopened_and_compared_after_source_disappears ... ok
+test changing_language_localizes_diagnostics_without_altering_snapshot_bytes_or_filenames ... ok
+test csv_formula_protection_and_json_exactness ... ok
+test english_default_and_german_export_schema_match_in_csv_and_json ... ok
+test absolute_paths_deep_nesting_and_case_sensitive_names ... ok
+test rejects_corrupt_truncated_and_structurally_impossible_files ... ok
+test anonymous_support_reports_never_emit_any_source_text ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+
+running 13 tests
+test conflicting_link_metadata_preserves_selection_equation ... ok
+test age_column_has_chronological_order_in_both_directions ... ok
+test metric_prefers_identified_coverage_by_names_and_bytes ... ok
+test lens_segments_tiles_and_more_preserve_every_byte ... ok
+test deep_tree_iterative ... ok
+test overflow_and_distinct_volumes ... ok
+test memory_layout ... ok
+test owner_selection_and_unknown ... ok
+test extension_keyword_and_query_overflow_are_unambiguous ... ok
+test english_and_german_filters_have_identical_meaning ... ok
+test search_with_nested_hits_and_links_is_a_union ... ok
+test refresh_is_transactional_under_cancellation_and_pressure ... ok
+test simulated_pressure_preserves_real_observations ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+
+running 2 tests
+test tests::localized_demo_preserves_measurements ... ok
+test tests::lens_fixture_and_growth ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+== Windows UI Automation ==
+UIA.cpp
+EN | CUIAutomation8 | buttons 18 | edits 0 | panes 0 | button type 50000 | list type 50008 | items 2 | expected folder names 2/2
+Lens | focus and total share accessible
+Path | root accessible
+Menu | local key messages, no foreground desktop
+Ranking | headers 4 | text cells 16 | size 1 | folder 1 | grid 1
+Grid | rows 4 | columns 4
+UIA passed | logical size, ranking button, Invoke, 4 items, 15 KiB first, path, SelectionItem
+DE | CUIAutomation8 | buttons 18 | edits 0 | panes 0 | button type 50000 | list type 50008 | items 2 | expected folder names 2/2
+Lens | focus and total share accessible
+Path | root accessible
+Menu | local key messages, no foreground desktop
+Ranking | headers 4 | text cells 16 | size 1 | folder 1 | grid 1
+Grid | rows 4 | columns 4
+UIA passed | logical size, ranking button, Invoke, 4 items, 15 KiB first, path, SelectionItem
+
+== Language test cases ==
+Testing Home and language menus
+Testing Path lens, back navigation and live language switch
+Testing Treemap, keyboard focus, light theme and narrow layouts
+Testing Language-independent search syntax and active filters
+Testing File types, age, retained group and back stack
+Testing Largest branch and largest single file
+Testing Comparison and anonymous JSON export
+Testing English CSV export from a German snapshot
+Testing Junctions, diagnostic translation and filtering
+Testing Hard links and review dialog
+Testing Errors change language without reopening the file
+Testing Invalid filter remains editable
+Testing Switch languages while paused and cancel
+English and German desktop tests passed.
+
+== Reference data (NTFS) ==
+01-Mengen Totals { files: 101, folders: 2, identities: 101, logical: 1782579200, allocated: 11141120, unique: 11141120, streams: 0, skipped: 0 }
+02-Hardlinks Totals { files: 2, folders: 2, identities: 1, logical: 134217728, allocated: 134217728, unique: 67108864, streams: 0, skipped: 0 }
+03-Sonderfälle Totals { files: 13, folders: 33, identities: 13, logical: 17182012238, allocated: 364680, unique: 364680, streams: 36864, skipped: 0 }
+04-Vergleich Totals { files: 2, folders: 0, identities: 2, logical: 157286400, allocated: 131072, unique: 131072, streams: 0, skipped: 0 }
+05-Pfadlupe Totals { files: 17, folders: 16, identities: 17, logical: 429496729600, allocated: 26214400, unique: 26214400, streams: 0, skipped: 0 }
+06-Leer Totals { files: 0, folders: 0, identities: 0, logical: 0, allocated: 0, unique: 0, streams: 0, skipped: 0 }
+07-Verweise Totals { files: 1, folders: 1, identities: 1, logical: 8192, allocated: 8192, unique: 8192, streams: 0, skipped: 2 }
+08-Breit Totals { files: 4096, folders: 0, identities: 4096, logical: 8386560, allocated: 14553920, unique: 14553920, streams: 0, skipped: 0 }
+
+== Synthetic snapshots and index operations ==
+Demo.tfg · 17955 Dateien, 40 Ordner, 429496729600 Bytes, 2078909 Bytes TFG
+Demo-neu.tfg · 17955 Dateien, 40 Ordner, 429716930560 Bytes, 2078909 Bytes TFG
+Demo-en.tfg · 17955 Dateien, 40 Ordner, 429496729600 Bytes, 2046973 Bytes TFG
+Demo-en-new.tfg · 17955 Dateien, 40 Ordner, 429716930560 Bytes, 2046973 Bytes TFG
+Vorgang;ms;CPU_ms;Private_vor;Private_nach;Peak_bisher;Handles_vor;Handles_nach
+Erzeugen;335.688;328.125;2248704;148647936;152715264;67;67
+# Einträge 1001020 · Name Ø 18.545 UTF-16-Einheiten, max. 82 · Node 104 B
+# Logisch 7765472203339 B · belegt 7717587934136 B · eindeutig 7717066123512 B · ADS 47812608 B
+Speichern;202.470;156.250;148647936;147628032;152715264;67;67
+Laden;337.597;343.750;1228800;142745600;152715264;67;67
+# Einträge 1001020 · Name Ø 18.545 UTF-16-Einheiten, max. 82 · Node 104 B
+# Logisch 7765472203339 B · belegt 7717587934136 B · eindeutig 7717066123512 B · ADS 47812608 B
+# 108199646 Bytes TFG
+Vorgang;ms;CPU_ms;Private_vor;Private_nach;Peak_bisher;Handles_vor;Handles_nach
+Laden;335.708;343.750;1228800;142778368;152715264;67;67
+# Einträge 1001020 · Name Ø 18.545 UTF-16-Einheiten, max. 82 · Node 104 B
+# Logisch 7765472203339 B · belegt 7717587934136 B · eindeutig 7717066123512 B · ADS 47812608 B
+Baum;0.009;0.000;142778368;142778368;152715264;67;67
+Größe;389.967;390.625;142778368;151162880;159199232;67;67
+# 2000 zufällige 40er-Seiten · Name und Pfad · p50 25200 ns · p95 28600 ns · Maximum 112000 ns
+Name;295.270;296.875;142176256;151191552;159268864;67;67
+Zeit;291.747;296.875;142778368;151191552;159268864;67;67
+Suche;144.693;140.625;142778368;143568896;159268864;67;67
+# Suche · 50001 Treffer
+Filter;45.842;46.875;143568896;142749696;159268864;67;67
+# Filter · 25228 Treffer
+Dateitypen;71.507;78.125;142749696;142774272;159268864;67;67
+Alter;44.226;46.875;142176256;142176256;159268864;67;67
+Nach Abfragen;0.000;0.000;142176256;142176256;159268864;67;67
+Vorgang;ms;CPU_ms;Private_vor;Private_nach;Peak_bisher;Handles_vor;Handles_nach
+Laden;338.985;343.750;565248;142266368;146341888;61;61
+# Einträge 1001020 · Name Ø 18.545 UTF-16-Einheiten, max. 82 · Node 104 B
+# Logisch 7765472203339 B · belegt 7717587934136 B · eindeutig 7717066123512 B · ADS 47812608 B
+Pfadsuche;475.376;484.375;142266368;144076800;146341888;61;61
+Typ;618.890;593.750;144076800;151363584;159412224;61;61
+Pfad;463.343;453.125;142950400;152489984;159412224;61;61
+Nach Abfragen;0.000;0.000;144076800;144076800;159412224;61;61

@@ -1,6 +1,7 @@
 //! Quellen und Volumeinformationen. Nur ausgewählte UNC-Freigaben werden abgefragt.
 use super::native::{NoMediaDialogs, open};
 use super::{Drive, Volume};
+use crate::diagnostics as diag;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, Prefix};
@@ -18,10 +19,7 @@ pub(super) struct Source {
 }
 
 fn invalid() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "Absoluten Ordnerpfad oder UNC-Freigabe angeben",
-    )
+    io::Error::new(io::ErrorKind::InvalidInput, diag::ABSOLUTE)
 }
 const SEP: u16 = b'\\' as u16;
 
@@ -173,7 +171,7 @@ fn space(src: &Source) -> io::Result<(u64, u64, u64)> {
         let size = |units: u64| {
             units
                 .checked_mul(unit)
-                .ok_or_else(|| io::Error::other("Volumewert zu groß"))
+                .ok_or_else(|| io::Error::other(diag::VOLUME_OVERFLOW))
         };
         if unit != 0 && info.ActualTotalAllocationUnits >= info.ActualAvailableAllocationUnits {
             return Ok((
@@ -191,9 +189,7 @@ fn space(src: &Source) -> io::Result<(u64, u64, u64)> {
         return Err(io::Error::last_os_error());
     }
     if total < free || free != available {
-        return Err(io::Error::other(
-            "Benutzerkontingent – tatsächliche Volumekapazität unbekannt",
-        ));
+        return Err(io::Error::other(diag::QUOTA));
     }
     Ok((total, free, available))
 }

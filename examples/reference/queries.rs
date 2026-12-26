@@ -1,12 +1,12 @@
 //! Ansichten aus einem bereits vollständig ausgewerteten, realen Testbestand.
 use crate::fixtures::MIB;
+use rustytree::model::Metric;
+use rustytree::query::{Column, Mode, View, query};
+use rustytree::scan::{Control, scan};
 use std::io;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
-use tiefgang::model::Metric;
-use tiefgang::query::{Column, Mode, View, query};
-use tiefgang::scan::{Control, scan};
 
 pub fn run(root: &Path, runs: usize) -> io::Result<()> {
     if !(1..=100).contains(&runs) {

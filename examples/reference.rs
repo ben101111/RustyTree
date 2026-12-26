@@ -10,8 +10,8 @@ mod measure;
 mod oracle;
 #[path = "reference/queries.rs"]
 mod queries;
+use rustytree::scan::{Control, scan};
 use std::io;
-use tiefgang::scan::{Control, scan};
 
 fn main() -> io::Result<()> {
     let root = fixtures::area()?;

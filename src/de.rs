@@ -1,6 +1,5 @@
-//! Deutsche Bezeichnungen des Analysemodells. Fenstertexte und Formatvorlagen
-//! liegen in ui/de.rs. Formatkennungen, Suchschlüssel und Felder der Exporte
-//! bleiben unabhängig von der Beschriftung der Oberfläche.
+//! German model vocabulary. Keep diagnostic strings and group keys stable
+//! across snapshots and view history. See i18n and diagnostics for rendering.
 
 // model
 pub const LOGICAL: &str = "Größe";

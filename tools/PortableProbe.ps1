@@ -28,14 +28,14 @@ $null=New-Item -ItemType Directory -Path $dir,$profilePath
 if($Archiv){
     $archive=[IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Archiv).Path)
     try{
-        $names=@($base,'Bedienung.md','Lizenzen.txt')
+        $names=@($base,'Guide.md','Bedienung.md','Lizenzen.txt')
         if($archive.Entries.Count -ne $names.Count){throw 'Unerwartete Einträge im Portable-Archiv.'}
         foreach($item in $archive.Entries){
             if ($item.FullName -cnotin $names){throw "Unerwartete Datei im Portable-Archiv $($item.FullName)"}
             [IO.Compression.ZipFileExtensions]::ExtractToFile($item,(Join-Path $dir $item.FullName),$false)
         }
     }finally{$archive.Dispose()}
-    foreach($name in 'Bedienung.md','Lizenzen.txt'){
+    foreach($name in 'Guide.md','Bedienung.md','Lizenzen.txt'){
         if ((Get-FileHash -LiteralPath (Join-Path $dir $name)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $root "docs\$name")).Hash){
             throw "Abweichung in $name"
         }
@@ -65,7 +65,7 @@ try {
     } catch [UnauthorizedAccessException] {$denied=$true}
     if(!$denied){throw 'Die EXE ist noch zum Schreiben zu öffnen.'}
     $sourcePath=(Resolve-Path -LiteralPath $Quelle).Path
-    & "$PSScriptRoot\Desktop.ps1" -Exe $copy -Source $sourcePath -FreshProfileDir $profilePath -OutDir $work -Steps 'ready=Fertig;count=2;click=12;wait=350;count=101;selected=0;click=8;wait=300;count=2;shot=Portabel'
+    & "$PSScriptRoot\Desktop.ps1" -Exe $copy -Language en -Source $sourcePath -FreshProfileDir $profilePath -OutDir $work -Steps 'ready=^Complete;expect=6,101 files;count=2;click=12;wait=350;count=101;selected=0;click=8;wait=300;count=2;shot=Portabel'
     if ((Get-FileHash -LiteralPath $copy).Hash -ne $expected){throw 'Datei nach dem Start geändert.'}
     [pscustomobject]@{
         NormalerToken=$true

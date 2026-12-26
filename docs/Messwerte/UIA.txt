@@ -1,8 +1,0 @@
-UIA.cpp
-CUIAutomation8 | buttons 18 | edits 0 | panes 0 | button type 50000 | list type 50008 | items 2 | expected folder names 2/2
-Lens | focus and total share accessible
-Path | root accessible
-Menu | local key messages, no foreground desktop
-Ranking | headers 4 | text cells 16 | size 1 | folder 1 | grid 1
-Grid | rows 4 | columns 4
-UIA passed | logical size, ranking button, Invoke, 4 items, 15 KiB first, path, SelectionItem

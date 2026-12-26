@@ -12,9 +12,9 @@ fn file_dialog(owner: HWND, save: bool, ext: &str, title: &str) -> Result<Option
     let filter = wide(format!(
         "{} (*.{ext})\0*.{ext}\0\0",
         match ext {
-            "tfg" => word::SNAPSHOT,
-            "csv" => word::CSV,
-            _ => word::JSON,
+            "tfg" => word::snapshot(),
+            "csv" => word::csv(),
+            _ => word::json(),
         }
     ));
     let def = wide(ext);
@@ -49,7 +49,7 @@ fn file_dialog(owner: HWND, save: bool, ext: &str, title: &str) -> Result<Option
         if ok == 0 {
             let error = CommDlgExtendedError();
             if error != 0 {
-                return Err(format!(template!(DIALOG_ERROR), error));
+                return Err(phrase!(DIALOG_ERROR, error));
             }
             return Ok(None);
         }
@@ -57,13 +57,13 @@ fn file_dialog(owner: HWND, save: bool, ext: &str, title: &str) -> Result<Option
     let n = buffer
         .iter()
         .position(|&x| x == 0)
-        .ok_or(word::LONG_FILENAME)?;
+        .ok_or(word::long_filename())?;
     let path = PathBuf::from(OsString::from_wide(&buffer[..n]));
     if !path
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case(ext))
     {
-        return Err(format!(template!(EXT_REQUIRED), ext));
+        return Err(phrase!(EXT_REQUIRED, ext));
     }
     Ok(Some(path))
 }
@@ -74,7 +74,7 @@ pub fn clipboard(owner: HWND, clip: u32, data: &[u16]) -> Result<(), String> {
     unsafe {
         let memory = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2);
         if memory.is_null() {
-            return Err(word::LOW_MEMORY.into());
+            return Err(word::low_memory().into());
         }
         let buffer = GlobalLock(memory);
         if !buffer.is_null() {
@@ -91,7 +91,7 @@ pub fn clipboard(owner: HWND, clip: u32, data: &[u16]) -> Result<(), String> {
             }
         }
         GlobalFree(memory);
-        Err(word::CLIP_BUSY.into())
+        Err(word::clip_busy().into())
     }
 }
 
@@ -119,7 +119,7 @@ fn shell(path: &Path, properties: bool) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err(word::SHELL_ERROR.into())
+        Err(word::shell_error().into())
     }
 }
 
@@ -146,7 +146,7 @@ impl App {
         self.picker += 1;
         let id = self.picker;
         let output = self.sender.clone();
-        thread::spawn(move || {
+        spawn_localized(move || {
             let _apt = Apartment::new();
             let result = browse(output.hwnd as HWND);
             output.send(Event::Picked(id, result));
@@ -164,14 +164,14 @@ impl App {
             return;
         }
         if index.offline {
-            message(self.window, word::NO_LIVE_PATHS);
+            message(self.window, word::no_live_paths());
             return;
         }
         let Some(id) = self.first_key() else { return };
         let path = index.path(id);
         let seq = self.seq;
         let output = self.sender.clone();
-        thread::spawn(move || {
+        spawn_localized(move || {
             let _apt = Apartment::new();
             if let Err(err) = shell(&path, cmd == PROPS) {
                 output.send(Event::Notice(seq, Err(err)));
@@ -188,11 +188,11 @@ impl App {
         let c = self.task.clone();
         let output = self.sender.clone();
         let seq = self.seq;
-        self.busy = word::PREPARE_COPY.into();
+        self.busy = Some(word::prepare_copy);
         self.status();
         // SAFETY: Read a generation number, never any existing clipboard data.
         let clip = unsafe { GetClipboardSequenceNumber() };
-        thread::spawn(move || {
+        spawn_localized(move || {
             let build = || -> Result<Vec<u16>, String> {
                 let mut data = Vec::new();
                 if keys.is_empty() || mode.grouped() {
@@ -200,7 +200,7 @@ impl App {
                 } else {
                     for key in keys {
                         if c.cancelled() {
-                            return Err(word::COPY_STOPPED.into());
+                            return Err(word::copy_stopped().into());
                         }
                         let path = match mode {
                             Mode::Changes => {
@@ -210,8 +210,8 @@ impl App {
                                 } else {
                                     before
                                         .as_ref()
-                                        .ok_or(word::NO_PREVIOUS)?
-                                        .path(ch.before.ok_or(word::NO_PATH)?)
+                                        .ok_or(word::no_previous())?
+                                        .path(ch.before.ok_or(word::no_path())?)
                                 }
                             }
                             Mode::Problems => index.path(index.problems[key as usize].node),
@@ -222,7 +222,7 @@ impl App {
                         }
                         data.extend(path.as_os_str().encode_wide());
                         if data.len() > 8 * 1024 * 1024 {
-                            return Err(word::COPY_LIMIT.into());
+                            return Err(word::copy_limit().into());
                         }
                     }
                 }
@@ -240,12 +240,12 @@ impl App {
         title: &'static str,
     ) {
         if save && self.writer.is_some() {
-            message(self.window, word::WRITE_ACTIVE);
+            message(self.window, word::write_active());
             return;
         }
         let seq = self.seq;
         let output = self.sender.clone();
-        thread::spawn(move || {
+        spawn_localized(move || {
             let _apt = Apartment::new();
             let result = file_dialog(output.hwnd as HWND, save, ext, title);
             output.send(Event::Document(seq, action, result));
@@ -263,9 +263,9 @@ impl App {
             return;
         }
         let title = match cmd {
-            SAVE => word::SAVE_TITLE,
-            COMPARE => word::COMPARE_TITLE,
-            _ => word::OPEN_TITLE,
+            SAVE => word::save_title(),
+            COMPARE => word::compare_title(),
+            _ => word::open_title(),
         };
         self.choose_document(Document::Snapshot(cmd), cmd == SAVE, "tfg", title);
     }
@@ -279,7 +279,7 @@ impl App {
                 };
                 self.write_file(move |c| {
                     archive::save(&path, &index, &c.stop)
-                        .map(|_| format!(template!(SAVED), path.display()))
+                        .map(|_| phrase!(SAVED, path.display()))
                         .map_err(|e| e.to_string())
                 });
             }
@@ -299,7 +299,7 @@ impl App {
         self.writer = Some(control.clone());
         self.status();
         let out = self.sender.clone();
-        thread::spawn(move || {
+        spawn_localized(move || {
             out.send(Event::Written(write(&control)));
         });
     }
@@ -314,9 +314,9 @@ impl App {
         let out = self.sender.clone();
         let seq = self.seq;
         let metric = self.view.metric;
-        self.busy = word::COMPARING.into();
+        self.busy = Some(word::comparing);
         self.status();
-        thread::spawn(move || {
+        spawn_localized(move || {
             let v = View {
                 mode: Mode::Changes,
                 metric,
@@ -340,12 +340,12 @@ impl App {
         let pos = anchor(self.ctl(MENU));
         let options = if send(self.list(), LVM_GETSELECTEDCOUNT, 0, 0) > 0 {
             vec![
-                (1, word::CURRENT_VIEW),
-                (2, word::SELECTION),
-                (3, word::EVERYTHING),
+                (1, word::current_view()),
+                (2, word::selection()),
+                (3, word::everything()),
             ]
         } else {
-            vec![(1, word::CURRENT_VIEW), (3, word::EVERYTHING)]
+            vec![(1, word::current_view()), (3, word::everything())]
         };
         let seq = self.seq;
         popup(self.window, &options, pos, move |a, which| {
@@ -355,11 +355,11 @@ impl App {
             popup(
                 a.window,
                 &[
-                    (1, word::CSV_CLEAR),
-                    (2, word::JSON_CLEAR),
+                    (1, word::csv_clear()),
+                    (2, word::json_clear()),
                     (0, ""),
-                    (3, word::CSV_ANON),
-                    (4, word::JSON_ANON),
+                    (3, word::csv_anon()),
+                    (4, word::json_anon()),
                 ],
                 pos,
                 move |a, typ| {
@@ -375,7 +375,7 @@ impl App {
                         Document::Report(which, typ, fmt),
                         true,
                         ext,
-                        word::EXPORT_TITLE,
+                        word::export_title(),
                     );
                 },
             );
@@ -422,7 +422,7 @@ impl App {
                         .iter()
                         .map(|&k| result.changes[k as usize])
                         .collect::<Vec<_>>();
-                    let old = old.as_deref().ok_or(word::NO_COMPARE)?;
+                    let old = old.as_deref().ok_or(word::no_compare())?;
                     if which == 2 {
                         Scope::SelectedChanges(old, &changes)
                     } else {
@@ -433,7 +433,7 @@ impl App {
                 _ => Scope::View(&keys),
             };
             archive::export(&path, &index, scope, fmt, typ >= 3, metric, &c.stop)
-                .map(|_| format!(template!(EXPORTED), path.display()))
+                .map(|_| phrase!(EXPORTED, path.display()))
                 .map_err(|e| e.to_string())
         });
     }

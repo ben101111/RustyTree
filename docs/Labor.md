@@ -9,18 +9,21 @@ Im Stammverzeichnis des Quellpakets mit Rust 1.100.1, x64-MSVC und Windows SDK a
 ```powershell
 cargo build --locked --release --example labor
 .\target\release\examples\labor.exe demo
+.\target\release\examples\labor.exe demo-en
 .\target\release\examples\labor.exe million
 .\target\release\examples\labor.exe messen
 .\target\release\examples\labor.exe sortieren
 cargo test --locked --release --example labor
 ```
 
-Der Modus `alle` führt `demo`, `million` und `messen` nacheinander aus. Für getrennte Messungen sollte `messen` in einem frischen Prozess laufen. Der Zusatzlauf `sortieren` prüft Pfadsuche sowie Typ- und Pfadsortierung nach jeder Abfrage unabhängig an den benachbarten Zeilen. Die Ausgabe liegt in `qa\labor`. Es werden ausschließlich neue Dateien angelegt oder vorhandene Bestände zur Kontrolle geladen. Die Prüfung bestehender Dateien führt keine automatische Ersetzung aus. Bei der Erzeugung des Millionenbestandes müssen mindestens 512 MiB verfügbar sein.
+Der Modus `alle` führt `demo`, `demo-en`, `million` und `messen` nacheinander aus. Für getrennte Messungen sollte `messen` in einem frischen Prozess laufen. Der Zusatzlauf `sortieren` prüft Pfadsuche sowie Typ- und Pfadsortierung nach jeder Abfrage unabhängig an den benachbarten Zeilen. Die Ausgabe liegt in `qa\labor`. Es werden ausschließlich neue Dateien angelegt oder vorhandene Bestände zur Kontrolle geladen. Die Prüfung bestehender Dateien führt keine automatische Ersetzung aus. Bei der Erzeugung des Millionenbestandes müssen mindestens 512 MiB verfügbar sein.
 
 | Datei | Inhalt | Größe bei Erzeugung im getesteten TFG-v1-Format |
 | --- | --- | ---: |
 | `Demo.tfg` | Älterer Stand, 19.12.2026 bis 09:16:42 UTC | 2.078.909 B |
 | `Demo-neu.tfg` | Neuerer Stand, 26.12.2026 bis 09:17:04 UTC | 2.078.909 B |
+| `Demo-en.tfg` | Älterer Stand mit englischen Beispieldateien unter `T:\Archive` | 2.046.973 B |
+| `Demo-en-new.tfg` | Neuerer englischer Stand, ebenfalls netto +210 MiB | 2.046.973 B |
 | `Million.tfg` | Eine Million Dateien plus 1.020 Ordner | 108.199.646 B |
 
 Der Generator prüft nach dem Laden das Offline-Kennzeichen. Der Zugriff auf Shell-Funktionen gehört zur Oberfläche und muss dort separat geprüft werden.

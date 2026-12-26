@@ -75,6 +75,15 @@ impl App {
         if self.home {
             x = outer;
             place_row(LOAD, self.px(176), top, &mut x, &mut visible);
+            let lang_width = self.px(112);
+            place(
+                self.ctl(LANGUAGE),
+                width - outer - lang_width,
+                top,
+                lang_width,
+                h,
+            );
+            visible.push(LANGUAGE);
             top += h + gap;
         } else if !self.scanning {
             x = outer;
@@ -302,29 +311,29 @@ impl App {
         match column {
             Name => {
                 if self.home {
-                    word::DRIVE
+                    word::drive()
                 } else if self.view.mode == Mode::Types {
-                    word::EXTENSION
+                    word::extension()
                 } else if self.view.mode == Mode::Age {
-                    word::LAST_CHANGE
+                    word::last_change()
                 } else {
-                    word::NAME
+                    word::name()
                 }
             }
-            Value if self.scanning => word::LIVE_SIZE,
+            Value if self.scanning => word::live_size(),
             Value => self.view.metric.label(),
             Share => {
                 if self.scanning {
-                    word::LIVE_SHARE
+                    word::live_share()
                 } else if self.view.mode.grouped() {
-                    word::FILE_SHARE
+                    word::file_share()
                 } else {
-                    word::IN_FOLDER
+                    word::in_folder()
                 }
             }
-            Files => word::FILES,
-            Dirs => word::FOLDERS,
-            Modified => word::MODIFIED,
+            Files => word::files(),
+            Dirs => word::folders(),
+            Modified => word::modified(),
             Path if matches!(
                 self.view.mode,
                 Mode::Tree
@@ -335,23 +344,23 @@ impl App {
                     | Mode::Direct
             ) =>
             {
-                word::FULL_PATH
+                word::full_path()
             }
-            Path => word::LOCATION,
-            Logical => word::LOGICAL,
-            Allocated => word::ALLOCATED,
-            Unique => word::UNIQUE_SHORT,
-            Ads => word::ADS,
-            Type => word::TYPE,
-            Attr => word::ATTRIBUTES,
-            System => word::FILE_SYSTEM,
-            Total => word::CAPACITY,
-            Free => word::FREE,
-            Fill => word::USED,
-            Cause => word::ISSUE,
-            Delta => word::DELTA,
-            Before => word::PREVIOUS_VALUE,
-            Change => word::CHANGE,
+            Path => word::location(),
+            Logical => word::logical(),
+            Allocated => word::allocated(),
+            Unique => word::unique_short(),
+            Ads => word::ads(),
+            Type => word::file_type(),
+            Attr => word::attributes(),
+            System => word::file_system(),
+            Total => word::capacity(),
+            Free => word::free(),
+            Fill => word::used(),
+            Cause => word::issue(),
+            Delta => word::delta(),
+            Before => word::previous_value(),
+            Change => word::change(),
         }
     }
     pub fn header_title(&self, col: Column) -> String {
@@ -397,11 +406,11 @@ impl App {
                 return match col {
                     Name => d.root.clone(),
                     System => if d.waiting {
-                        word::READING
+                        word::reading()
                     } else if d.remote {
-                        word::ON_DEMAND
+                        word::on_demand()
                     } else {
-                        word::NOT_READY
+                        word::not_ready()
                     }
                     .into(),
                     _ => "—".into(),
@@ -412,7 +421,7 @@ impl App {
                     "{}  {}",
                     d.root,
                     if v.label.is_empty() {
-                        word::LOCAL_DISK
+                        word::local_disk()
                     } else {
                         &v.label
                     }
@@ -454,7 +463,7 @@ impl App {
         if self.view.mode.grouped() {
             let g = &self.result.groups[row.key as usize];
             return match col {
-                Name => g.title.clone(),
+                Name => i18n::group_label(&g.title).to_owned(),
                 Value => format!("{}{}", size(g.bytes), if g.incomplete { " *" } else { "" }),
                 Share => share(g.bytes, self.result.total),
                 Files => number(g.count as u64),
@@ -465,7 +474,7 @@ impl App {
             let p = &i.problems[row.key as usize];
             return match col {
                 Name => i.title(p.node),
-                Cause => p.message.clone(),
+                Cause => i18n::diagnostic(&p.message).into_owned(),
                 Path => i.path(p.node).display().to_string(),
                 _ => String::new(),
             };
@@ -529,14 +538,14 @@ impl App {
             Name => {
                 let mut s = i.title(id);
                 if n.owner != id || n.links > 1 {
-                    s.push_str(word::LINK_SUFFIX);
+                    s.push_str(word::link_suffix());
                     if n.owner != id && self.view.metric == Metric::Unique {
-                        s.push_str(&format!(template!(SIZE_SUFFIX), measure(Metric::Logical)));
+                        s.push_str(&phrase!(SIZE_SUFFIX, measure(Metric::Logical)));
                     }
                 }
                 if !i.kind(id).is_empty() {
                     s.push_str("  ·  ");
-                    s.push_str(i.kind(id));
+                    s.push_str(&i18n::diagnostic(i.kind(id)));
                 }
                 s
             }
@@ -575,7 +584,7 @@ impl App {
             Attr => format!("0x{:04X}", n.attr),
             Type => {
                 if n.is_dir() {
-                    word::FOLDERS.into()
+                    word::folders().into()
                 } else {
                     query::extension(i, id)
                 }

@@ -1,5 +1,5 @@
 #requires -Version 5.1
-param([string]$Exe = 'target\release\tiefgang.exe')
+param([string]$Exe = 'target\release\rustytree.exe')
 $ErrorActionPreference = 'Stop'
 $program = (Resolve-Path -LiteralPath $Exe).Path
 $project = Split-Path -Parent $PSScriptRoot
@@ -19,7 +19,7 @@ $area = Join-Path $project 'qa\ref'
 $work = Join-Path $area ('UIA-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $work
 $data = Join-Path $work 'Testdaten'
-$copy = Join-Path $work 'Test Tiefgang.exe'
+$copy = Join-Path $work 'Test RustyTree.exe'
 $client = Join-Path $work 'UIA.exe'
 $object = Join-Path $work 'UIA.obj'
 $files = 'Bauteile\A.stp','Bauteile\B.stp','Bauteile\C.stp','Entwurf\Hauptentwurf.dwg'

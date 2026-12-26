@@ -84,14 +84,14 @@ impl App {
                 {
                     message(
                         self.window,
-                        &format!(
-                            template!(PREVIOUS),
+                        &phrase!(
+                            PREVIOUS,
                             old.path(id).display(),
                             ch.kind.label(),
                             if old.node(id).known(self.view.metric) {
                                 bytes(old.node(id).value(self.view.metric), true)
                             } else {
-                                word::UNKNOWN.into()
+                                word::unknown().into()
                             }
                         ),
                     );
@@ -209,12 +209,12 @@ impl App {
                 enable(self.ctl(PAUSE), false);
                 enable(self.ctl(STOP), false);
                 let c = self.task.clone();
-                thread::spawn(move || c.interrupt_io());
+                spawn_localized(move || c.interrupt_io());
                 self.status();
             }
-            STOP if !self.busy.is_empty() => {
+            STOP if self.busy.is_some() => {
                 self.cancel_previous();
-                self.error = word::STOPPED.into();
+                self.error = i18n::stopped().into();
                 self.status();
             }
             STOP if self.writer.is_some() => {
@@ -229,22 +229,23 @@ impl App {
                 caption(
                     self.ctl(PAUSE),
                     if self.paused {
-                        word::CONTINUE
+                        word::resume()
                     } else {
-                        word::PAUSE
+                        word::pause()
                     },
                 );
                 self.status();
             }
             MENU => self.main_menu(),
+            LANGUAGE => self.language_menu(),
             TAB_EXTRA => {
                 let items = [
-                    (TREE, word::FOLDERS),
-                    (LARGEST, word::LARGEST),
-                    (TYPES, word::TYPES),
-                    (AGE, word::AGE),
-                    (MAP, word::MAP),
-                    (FOLLOW, word::FOLLOW),
+                    (TREE, word::folders()),
+                    (LARGEST, word::largest()),
+                    (TYPES, word::types()),
+                    (AGE, word::age()),
+                    (MAP, word::map()),
+                    (FOLLOW, word::follow()),
                 ];
                 popup(self.window, &items, anchor(self.ctl(MENU)), App::act);
             }
@@ -257,7 +258,11 @@ impl App {
             METRIC if !self.scanning => {
                 popup(
                     self.window,
-                    &[(1, word::LOGICAL), (2, word::ALLOCATED), (3, word::UNIQUE)],
+                    &[
+                        (1, word::logical()),
+                        (2, word::allocated()),
+                        (3, word::unique()),
+                    ],
                     anchor(self.ctl(METRIC)),
                     App::set_metric,
                 );
@@ -353,8 +358,8 @@ impl App {
                 let out = self.sender.clone();
                 let dir = self.view.focus;
                 let metric = self.view.metric;
-                thread::spawn(move || {
-                    out.send(Event::Route(seq, tiefgang::lens::follow(&i, dir, metric)))
+                spawn_localized(move || {
+                    out.send(Event::Route(seq, rustytree::lens::follow(&i, dir, metric)))
                 });
             }
             PATH_LIST => self.path_menu(),
@@ -402,7 +407,9 @@ impl App {
                     self.reveal(key)
                 }
             }
-            STATUS if !self.error.is_empty() => message(self.window, &self.error),
+            STATUS if !self.error.is_empty() => {
+                message(self.window, &i18n::status_error(&self.error))
+            }
             STATUS if self.home => self.folder_dialog(),
             STATUS if self.scanning => self.act(PAUSE),
             STATUS | DETAILS | CAPTION => self.details(),
@@ -410,8 +417,8 @@ impl App {
             LOAD | SAVE | COMPARE => self.save_or_load(cmd),
             EXPORT if !self.scanning => self.export(),
             SELECT => self.selection_info(),
-            HELP => message(self.window, HELP_TEXT),
-            FILTER_HELP => message(self.window, FILTER_TEXT),
+            HELP => message(self.window, word::help_text()),
+            FILTER_HELP => message(self.window, word::filter_text()),
             STYLE => self.style_menu(),
             COLUMNS => self.columns_menu(),
             _ => {}
@@ -438,6 +445,7 @@ impl App {
             BROWSE,
             GO,
             LOAD,
+            LANGUAGE,
             REFRESH,
             PAUSE,
             STOP,
@@ -533,7 +541,7 @@ impl App {
                 }
                 return true;
             }
-            VK_ESCAPE if self.scanning || !self.busy.is_empty() || self.writer.is_some() => STOP,
+            VK_ESCAPE if self.scanning || self.busy.is_some() || self.writer.is_some() => STOP,
             VK_ESCAPE if self.editing => {
                 self.editing = false;
                 self.layout();

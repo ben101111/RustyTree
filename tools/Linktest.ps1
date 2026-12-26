@@ -6,9 +6,9 @@ try{
 if(!(Test-Path -LiteralPath 'qa\ref\Bestand\Gruppe-00')){throw 'Zuerst eine Gruppe mit Benchmark.ps1 erzeugen.'}
 foreach($mode in 'thin','fat','off'){
     $target=Join-Path $PWD.Path "qa\profil-$mode"
-    & cargo build --locked --offline --release --config ('profile.release.lto="'+$mode+'"') --target-dir $target --bin tiefgang --example reference
+    & cargo build --locked --offline --release --config ('profile.release.lto="'+$mode+'"') --target-dir $target --bin rustytree --example reference
     if($LASTEXITCODE){throw "Build $mode failed"}
-    [pscustomobject]@{Variante=$mode;Bytes=(Get-Item -LiteralPath (Join-Path $target 'release\tiefgang.exe')).Length}
+    [pscustomobject]@{Variante=$mode;Bytes=(Get-Item -LiteralPath (Join-Path $target 'release\rustytree.exe')).Length}
 }
 $results=foreach($i in 1..5){
     $order=if($i%2 -eq 1){'thin','fat','off'}else{'off','fat','thin'}
@@ -16,7 +16,7 @@ $results=foreach($i in 1..5){
         $target=Join-Path $PWD.Path "qa\profil-$mode"
         $data=& (Join-Path $target 'release\examples\reference.exe') scanner gruppe
         if($LASTEXITCODE){throw "Messung $mode failed"}
-        $data|ConvertFrom-Csv -Delimiter ';'|Select-Object @{n='LTO';e={$mode}},@{n='Lauf';e={$i}},@{n='Bytes';e={(Get-Item -LiteralPath (Join-Path $target 'release\tiefgang.exe')).Length}},*
+        $data|ConvertFrom-Csv -Delimiter ';'|Select-Object @{n='LTO';e={$mode}},@{n='Lauf';e={$i}},@{n='Bytes';e={(Get-Item -LiteralPath (Join-Path $target 'release\rustytree.exe')).Length}},*
     }
 }
 $results|Export-Csv -Encoding utf8 -LiteralPath (Join-Path $PWD.Path ('qa\Linkzeit-'+[Guid]::NewGuid().ToString('N')+'.csv')) -NoClobber -Delimiter ';'

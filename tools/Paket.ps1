@@ -141,7 +141,7 @@ function Remove-TestSources([string]$TempFolder,[string]$Dir,[hashtable]$Initial
     $resolved=(Resolve-Path -LiteralPath $Dir).Path
     $parent=[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($TempFolder))
     if((Split-Path -Parent $resolved) -ne $parent -or $resolved -ne $Dir -or
-       (Split-Path -Leaf $resolved) -notmatch '^Tiefgang Quellprüfung [a-f0-9]{32}$' -or
+       (Split-Path -Leaf $resolved) -notmatch '^RustyTree Quellprüfung [a-f0-9]{32}$' -or
        ([IO.File]::GetAttributes($resolved) -band [IO.FileAttributes]::ReparsePoint)){
         throw 'Unerwartetes Ziel für die Bereinigung der entpackten Testquellen.'
     }

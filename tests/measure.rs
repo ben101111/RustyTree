@@ -1,4 +1,4 @@
-use tiefgang::{
+use rustytree::{
     fs::Entry,
     model::{Identity, Index, Metric, Node},
 };
@@ -66,9 +66,9 @@ fn owner_selection_and_unknown() {
 
 #[test]
 fn age_column_has_chronological_order_in_both_directions() {
+    use rustytree::filter::DAY;
+    use rustytree::query::{Column, Mode, View, query};
     use std::sync::atomic::AtomicBool;
-    use tiefgang::filter::DAY;
-    use tiefgang::query::{Column, Mode, View, query};
     let mut i = Index::new(r"C:\Messung".into());
     i.ended = 5000 * DAY;
     for (j, days) in [35, 450, 1, 2000, 110, 0, 12].into_iter().enumerate() {
@@ -138,11 +138,11 @@ fn deep_tree_iterative() {
 }
 #[test]
 fn simulated_pressure_preserves_real_observations() {
-    use tiefgang::scan::{Control, scan};
+    use rustytree::scan::{Control, scan};
     let root = std::env::temp_dir().join(format!(
-        "Tiefgang-Memory-{}-{}",
+        "RustyTree-Memory-{}-{}",
         std::process::id(),
-        tiefgang::model::now()
+        rustytree::model::now()
     ));
     std::fs::create_dir(&root).unwrap();
     for i in 0..400 {
@@ -202,11 +202,11 @@ fn conflicting_link_metadata_preserves_selection_equation() {
 }
 #[test]
 fn refresh_is_transactional_under_cancellation_and_pressure() {
-    use tiefgang::scan::{Control, refresh, scan};
+    use rustytree::scan::{Control, refresh, scan};
     let root = std::env::temp_dir().join(format!(
-        "Tiefgang-Zweig-{}-{}",
+        "RustyTree-Zweig-{}-{}",
         std::process::id(),
-        tiefgang::model::now()
+        rustytree::model::now()
     ));
     std::fs::create_dir(&root).unwrap();
     let sub = root.join("Zweig.tfg");
@@ -253,11 +253,11 @@ fn refresh_is_transactional_under_cancellation_and_pressure() {
 
 #[test]
 fn extension_keyword_and_query_overflow_are_unambiguous() {
-    use std::sync::atomic::AtomicBool;
-    use tiefgang::{
+    use rustytree::{
         filter::Filter,
         query::{Mode, View, query},
     };
+    use std::sync::atomic::AtomicBool;
     let mut i = Index::new(r"C:\Messung".into());
     let dir = i.push(0, dir("Groß")).unwrap();
     let empty = i.push(dir, row("ohne", 4, 1, 1)).unwrap();
@@ -295,11 +295,56 @@ fn extension_keyword_and_query_overflow_are_unambiguous() {
         } else {
             v
         };
-        assert!(
-            query(&i, &v, &AtomicBool::new(false))
-                .unwrap_err()
-                .contains("Summenüberlauf")
-        );
+        use rustytree::i18n::{Language, with_language};
+        for (locale, term) in [
+            (Language::English, "exceeds the supported range"),
+            (Language::German, "Summenüberlauf"),
+        ] {
+            let err = with_language(locale, || {
+                query(&i, &v, &AtomicBool::new(false)).unwrap_err()
+            });
+            assert!(err.contains(term), "{err}");
+        }
+    }
+}
+#[test]
+fn english_and_german_filters_have_identical_meaning() {
+    use rustytree::filter::Filter;
+    use rustytree::i18n::{Language, with_language};
+    let mut i = Index::new(r"C:\Messung".into());
+    let dir = i.push(0, dir("New Projects")).unwrap();
+    let mut sample = row("Überblick.LOG", 7, 1_572_864, 1);
+    sample.modified = 134_421_454_020_000_000;
+    let log = i.push(dir, sample).unwrap();
+    let empty = i.push(dir, row("empty", 8, 1, 1)).unwrap();
+    let named = i.push(dir, row("notes.none", 9, 1, 1)).unwrap();
+    i.finish();
+    for locale in [Language::German, Language::English] {
+        with_language(locale, || {
+            for term in [
+                r#"*.log path:"New Projects" ext:log min:1.5MiB max:1.5MiB from:2026-12-19 to:2026-12-19"#,
+                r#"*.log pfad:"New Projects" typ:log min:1,5MiB max:1,5MiB von:19.12.2026 bis:19.12.2026"#,
+            ] {
+                let f = Filter::parse(term).unwrap();
+                assert!(f.matches(&i, log, Metric::Logical));
+                assert!(!f.matches(&i, empty, Metric::Logical));
+            }
+            assert!(Filter::parse("from:2026-01-02 to:2026-01-01").is_err());
+            assert!(
+                !Filter::parse("from:2026-12-20")
+                    .unwrap()
+                    .matches(&i, log, Metric::Logical)
+            );
+            for (term, no_ext) in [
+                ("ext:none", true),
+                ("type:none", true),
+                ("ext:.none", false),
+            ] {
+                let f = Filter::parse(term).unwrap();
+                assert_eq!(f.matches(&i, empty, Metric::Logical), no_ext);
+                assert_eq!(f.matches(&i, named, Metric::Logical), !no_ext);
+            }
+        });
     }
 }
 #[test]
@@ -327,9 +372,9 @@ fn metric_prefers_identified_coverage_by_names_and_bytes() {
 }
 #[test]
 fn lens_segments_tiles_and_more_preserve_every_byte() {
+    use rustytree::lens::{self, Target};
+    use rustytree::query::{Mode, View, query};
     use std::sync::atomic::AtomicBool;
-    use tiefgang::lens::{self, Target};
-    use tiefgang::query::{Mode, View, query};
     let mut i = Index::new(r"T:\Archiv".into());
     i.set_root(Entry {
         attr: 16,
@@ -436,8 +481,8 @@ fn lens_segments_tiles_and_more_preserve_every_byte() {
 
 #[test]
 fn search_with_nested_hits_and_links_is_a_union() {
+    use rustytree::query::{Mode, View, query};
     use std::sync::atomic::AtomicBool;
-    use tiefgang::query::{Mode, View, query};
     let mut i = Index::new(r"T:\Archiv".into());
     let p = i.push(0, dir("Projekte")).unwrap();
     let c = i.push(p, dir("Projektdaten")).unwrap();

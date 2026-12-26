@@ -6,6 +6,11 @@ mod fixtures;
 mod oracle;
 
 use fixtures::{GIB, MIB, sparse, write_new};
+use rustytree::archive::{ChangeKind, Format, Scope, compare, export, load, save};
+use rustytree::lens::{Target, follow, levels};
+use rustytree::model::{Index, Metric};
+use rustytree::query::{Column, Mode, View, query};
+use rustytree::scan::{Control, refresh, scan};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -13,11 +18,6 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use tiefgang::archive::{ChangeKind, Format, Scope, compare, export, load, save};
-use tiefgang::lens::{Target, follow, levels};
-use tiefgang::model::{Index, Metric};
-use tiefgang::query::{Column, Mode, View, query};
-use tiefgang::scan::{Control, refresh, scan};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM,
@@ -555,7 +555,7 @@ fn newly_linked_outside_name_cannot_retain_an_obsolete_free_estimate() {
     let control = Control::default();
     control.cancel();
     let stopped = scan(&root.join("KeinDateizugriff"), &control, |_| {}).unwrap_err();
-    assert_eq!(stopped, tiefgang::de::CANCELLED);
+    assert_eq!(stopped, rustytree::de::CANCELLED);
 }
 
 #[test]

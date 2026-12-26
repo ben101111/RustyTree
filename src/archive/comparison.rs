@@ -21,14 +21,14 @@ pub enum ChangeKind {
 impl ChangeKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::New => crate::de::NEW,
-            Self::Removed => crate::de::REMOVED,
-            Self::Grew => crate::de::GREW,
-            Self::Shrank => crate::de::SHRANK,
-            Self::Reassigned => crate::de::REASSIGNED,
-            Self::Replaced => crate::de::REPLACED,
-            Self::SameSize => crate::de::UNCHANGED,
-            Self::Unknown => crate::de::UNCLEAR,
+            Self::New => crate::i18n::new_path(),
+            Self::Removed => crate::i18n::removed(),
+            Self::Grew => crate::i18n::grew(),
+            Self::Shrank => crate::i18n::shrank(),
+            Self::Reassigned => crate::i18n::reassigned(),
+            Self::Replaced => crate::i18n::replaced(),
+            Self::SameSize => crate::i18n::unchanged(),
+            Self::Unknown => crate::i18n::unclear(),
         }
     }
 }
@@ -67,22 +67,22 @@ fn compatible(before: &Index, now: &Index) -> io::Result<()> {
     complete(before)?;
     complete(now)?;
     if !same_root(&before.root, &now.root) {
-        return Err(invalid(crate::de::DIFFERENT_ROOTS));
+        return Err(invalid(crate::i18n::different_roots()));
     }
     if before.elevated != now.elevated {
-        return Err(invalid(crate::de::DIFFERENT_RIGHTS));
+        return Err(invalid(crate::i18n::different_rights()));
     }
     if let (Some(old), Some(new)) = (&before.volume, &now.volume)
         && ((old.serial != 0 && new.serial != 0 && old.serial != new.serial)
             || old.remote != new.remote
             || (!old.fs.is_empty() && !new.fs.is_empty() && !old.fs.eq_ignore_ascii_case(&new.fs)))
     {
-        return Err(invalid(crate::de::DIFFERENT_DEVICES));
+        return Err(invalid(crate::i18n::different_devices()));
     }
     if let (Some(a), Some(b)) = (before.nodes[0].id(), now.nodes[0].id())
         && a != b
     {
-        return Err(invalid(crate::de::NEW_ROOT));
+        return Err(invalid(crate::i18n::new_root()));
     }
     Ok(())
 }
@@ -228,7 +228,7 @@ pub(crate) fn compare_view(
                 names.try_reserve(1).map_err(no_memory)?;
             }
             match names.insert(name, 0) {
-                Some(0) => return Err(invalid(crate::de::DUPLICATE_PATH)),
+                Some(0) => return Err(invalid(crate::i18n::duplicate_path())),
                 Some(x) => {
                     append(&mut out, &old, &new, Some(x), Some(y), false, metric)?;
                     if before.node(x).is_dir() || now.node(y).is_dir() {

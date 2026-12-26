@@ -1,4 +1,5 @@
 .cargo/config.toml
+.gitattributes
 .gitignore
 assets/app.manifest
 assets/icon.rs
@@ -11,6 +12,7 @@ docs/Bedienung.md
 docs/Bestand.md
 docs/Dateisystem.md
 docs/Entwurf.md
+docs/Guide.md
 docs/Labor.md
 docs/Lizenzen.txt
 docs/Messmodell.md
@@ -20,6 +22,7 @@ examples/reference.rs
 examples/reference/large.rs
 examples/reference/measure.rs
 examples/reference/queries.rs
+LICENSE
 README.md
 rust-toolchain.toml
 src/archive.rs
@@ -27,6 +30,7 @@ src/archive/comparison.rs
 src/archive/report.rs
 src/archive/snapshot.rs
 src/de.rs
+src/diagnostics.rs
 src/filter.rs
 src/format.rs
 src/fs.rs
@@ -36,6 +40,7 @@ src/fs/records.rs
 src/fs/scan.rs
 src/fs/source.rs
 src/fs/tests.rs
+src/i18n.rs
 src/lens.rs
 src/lib.rs
 src/main.rs
@@ -44,13 +49,14 @@ src/query.rs
 src/scan.rs
 src/ui/actions.rs
 src/ui/app.rs
-src/ui/de.rs
 src/ui/draw.rs
+src/ui/language.rs
 src/ui/menus.rs
 src/ui/mod.rs
 src/ui/native.rs
 src/ui/panel.rs
 src/ui/skin.rs
+src/ui/strings.rs
 src/ui/table.rs
 src/ui/transfer.rs
 tests/acceptance.rs
@@ -65,7 +71,9 @@ tools/Entwurf.ps1
 tools/fsProbe.ps1
 tools/fsProfile.ps1
 tools/fsProfile.rs
+tools/GitHub.ps1
 tools/Imports.ps1
+tools/LanguageTest.ps1
 tools/Lasttest.ps1
 tools/Linktest.ps1
 tools/Nachweise.txt

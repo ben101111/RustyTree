@@ -6,6 +6,7 @@ use super::{
     records::{self, Item, Layout},
     source::{Source, parse},
 };
+use crate::diagnostics as diag;
 use std::io;
 use std::path::Path;
 use windows_sys::Win32::Foundation::{
@@ -56,7 +57,7 @@ impl<'a> Context<'a> {
             && (e.attr ^ attr) & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
         {
             e.skip = true;
-            return Err(io::Error::other("Dateityp während der Erfassung geändert"));
+            return Err(io::Error::other(diag::TYPE_CHANGED));
         }
         let tag = if attr & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             h.tag()?.ReparseTag
@@ -73,7 +74,7 @@ impl<'a> Context<'a> {
             return Err(records::malformed());
         }
         if info.DeletePending {
-            note(e, "Während der Erfassung zum Entfernen vorgemerkt".into());
+            note(e, diag::PENDING_DELETE.into());
         }
         let logical = if dir {
             0
@@ -92,22 +93,14 @@ impl<'a> Context<'a> {
             {
                 e.skip = true;
                 e.identity = None;
-                return Err(io::Error::other(
-                    "Datei oder Volume während der Erfassung ersetzt",
-                ));
+                return Err(io::Error::other(diag::FILE_REPLACED));
             }
         } else {
-            note(
-                e,
-                "Datei-ID unbekannt – eindeutige Belegung eingeschränkt".into(),
-            );
+            note(e, diag::NO_ID.into());
         }
         e.links = (info.NumberOfLinks > 0).then_some(info.NumberOfLinks);
         if e.links.is_none() && !dir {
-            note(
-                e,
-                "Linkanzahl unbekannt – Freigabe nicht berechenbar".into(),
-            );
+            note(e, diag::NO_LINK_COUNT.into());
         }
         let modified = u64::try_from(basic.LastWriteTime).unwrap_or(0);
         // NTFS darf veraltete Metadaten im Namensindex halten (u.a. Hardlinks).
@@ -116,10 +109,7 @@ impl<'a> Context<'a> {
             && u64::try_from(basic.ChangeTime).is_ok_and(|t| t >= self.start)
             && (e.logical != logical || e.modified != modified)
         {
-            note(
-                e,
-                "Abweichende Verzeichnisdaten – Werte vom aktuellen Handle".into(),
-            );
+            note(e, diag::HANDLE_DATA.into());
         }
         e.modified = modified;
         e.attr = attr;
@@ -136,7 +126,7 @@ impl<'a> Context<'a> {
                 }
                 Err(err) => {
                     e.allocated = Some(alloc);
-                    note(e, format!("Zusatzströme nicht vollständig erfasst ({err})"));
+                    note(e, format!("{} ({err})", diag::ADS_INCOMPLETE));
                 }
             }
         } else {
@@ -158,9 +148,9 @@ impl<'a> Context<'a> {
         if let Err(err) = measured {
             if reparse {
                 e.skip = true;
-                e.kind = "Verweis".into();
+                e.kind = diag::LINK.into();
             }
-            note(&mut e, format!("Metadaten unvollständig ({err})"));
+            note(&mut e, format!("{} ({err})", diag::METADATA_INCOMPLETE));
         }
         e
     }
@@ -190,7 +180,7 @@ pub fn root_entry(path: &Path) -> io::Result<Entry> {
     if entry.attr & FILE_ATTRIBUTE_DIRECTORY == 0 {
         return Err(io::Error::new(
             io::ErrorKind::NotADirectory,
-            "Die Quelle ist kein Ordner",
+            diag::NOT_FOLDER,
         ));
     }
     if entry.skip || entry.attr & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -241,17 +231,13 @@ pub(super) fn read(
         != FILE_ATTRIBUTE_DIRECTORY
         || links::recall(before.FileAttributes, 0)
     {
-        return Err(io::Error::other(
-            "Keine lokale Ordnerauflistung möglich – Verweis oder Abrufrisiko",
-        ));
+        return Err(io::Error::other(diag::UNSAFE_LIST));
     }
     let mut context = Context::new(&source, &dir);
     if let Some(identity) = expected
         && context.parent != Some(identity)
     {
-        return Err(io::Error::other(
-            "Ordner oder Volume zwischenzeitlich ausgetauscht – Inhalt ausgelassen",
-        ));
+        return Err(io::Error::other(diag::FOLDER_REPLACED));
     }
     let mut buffer = vec![0u64; 8192];
     let mut first = true;
@@ -276,9 +262,7 @@ pub(super) fn read(
         }
     }
     if dir.basic()?.ChangeTime != before.ChangeTime {
-        return Err(io::Error::other(
-            "Ordner während der Erfassung geändert – Inhalt erneut prüfen",
-        ));
+        return Err(io::Error::other(diag::FOLDER_CHANGED));
     }
     Ok(())
 }

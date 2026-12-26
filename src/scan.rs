@@ -733,7 +733,7 @@ mod tests {
     #[test]
     fn simulated_disconnection_does_not_turn_stored_names_into_deletions() {
         let root =
-            std::env::temp_dir().join(format!("Tiefgang-Medium-{}-{}", std::process::id(), now()));
+            std::env::temp_dir().join(format!("RustyTree-Medium-{}-{}", std::process::id(), now()));
         let folder = root.join("Zweig");
         let file = folder.join("Zugriff.bin");
         fs::create_dir(&root).unwrap();
@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn simulated_stuck_driver_cannot_serialize_the_next_local_scan() {
         let root =
-            std::env::temp_dir().join(format!("Tiefgang-Block-{}-{}", std::process::id(), now()));
+            std::env::temp_dir().join(format!("RustyTree-Block-{}-{}", std::process::id(), now()));
         fs::create_dir(&root).unwrap();
         let file = root.join("Lokal");
         fs::File::create_new(&file).unwrap().set_len(42).unwrap();

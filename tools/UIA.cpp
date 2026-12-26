@@ -26,8 +26,8 @@ static void require(bool value, const char* message) {
 struct TestApp {
     PROCESS_INFORMATION process{};
     HWND window{};
-    TestApp(const wchar_t* exe, const wchar_t* data) {
-        std::wstring command = std::wstring(L"\"") + exe + L"\" \"" + data + L"\"";
+    TestApp(const wchar_t* exe, const wchar_t* data, bool german) {
+        std::wstring command = std::wstring(L"\"") + exe + (german ? L"\" --lang=de \"" : L"\" --lang=en \"") + data + L"\"";
         STARTUPINFOW start{};
         start.cb = sizeof start;
         start.dwFlags = STARTF_USESHOWWINDOW;
@@ -45,7 +45,7 @@ struct TestApp {
         if (pid != self->process.dwProcessId) return TRUE;
         wchar_t name[128]{};
         GetClassNameW(candidate, name, 128);
-        if (wcscmp(name, L"TiefgangMainWindow") != 0) return TRUE;
+        if (wcscmp(name, L"RustyTreeMainWindow") != 0) return TRUE;
         self->window = candidate;
         return FALSE;
     }
@@ -130,10 +130,10 @@ static void each(IUIAutomation* client, IUIAutomationElement* parent, TreeScope 
     }
 }
 
-static void logical_size(IUIAutomation* client, TestApp& app) {
+static void logical_size(IUIAutomation* client, TestApp& app, bool german) {
     auto key = GetDlgItem(app.window, 7);
     auto metric = from(client, key);
-    if (name_of(metric.Get()) == L"Größe") return;
+    if (name_of(metric.Get()) == (german ? L"Größe" : L"Size")) return;
     SetForegroundWindow(app.window);
     // The popup is modal. Post the click asynchronously, then query only
     // the menu owned by the UI thread of this test instance.
@@ -157,7 +157,7 @@ static void logical_size(IUIAutomation* client, TestApp& app) {
     auto menu = from(client, popup);
     Element size;
     each(client, menu.Get(), TreeScope_Descendants, [&](const Element& e, CONTROLTYPEID t) {
-        if (t == UIA_MenuItemControlTypeId && name_of(e.Get()) == L"Größe") size = e;
+        if (t == UIA_MenuItemControlTypeId && name_of(e.Get()) == (german ? L"Größe" : L"Size")) size = e;
     });
     require(size.Get() != nullptr, "logical size menu item");
     ComPtr<IUIAutomationInvokePattern> choose;
@@ -177,7 +177,7 @@ static void logical_size(IUIAutomation* client, TestApp& app) {
         }
     }
     while (GetTickCount64() < deadline) {
-        if (name_of(metric.Get()) == L"Größe") return;
+        if (name_of(metric.Get()) == (german ? L"Größe" : L"Size")) return;
         Sleep(15);
     }
     std::cerr << "Menu | foreground at open " << foreground
@@ -186,8 +186,9 @@ static void logical_size(IUIAutomation* client, TestApp& app) {
     throw std::runtime_error("logical size not applied");
 }
 
-static void test(const wchar_t* exe, const wchar_t* data) {
-    TestApp app(exe, data);
+static void test(const wchar_t* exe, const wchar_t* data, bool german) {
+    std::cout << (german ? "DE" : "EN") << " | ";
+    TestApp app(exe, data, german);
     app.wait_for_rows(2);
     ComPtr<IUIAutomation> client;
     check(CoCreateInstance(__uuidof(CUIAutomation8), nullptr, CLSCTX_INPROC_SERVER,
@@ -217,7 +218,7 @@ static void test(const wchar_t* exe, const wchar_t* data) {
               << " | expected folder names " << static_cast<int>(first) + static_cast<int>(second)
               << "/2\n" << std::flush;
     require(type_of(button.Get()) == UIA_ButtonControlTypeId && buttons > 0, "button role");
-    require(name_of(button.Get()).find(L"Größte Dateien") != std::wstring::npos, "button name");
+    require(name_of(button.Get()).find(german ? L"Größte Dateien" : L"Largest files") != std::wstring::npos, "button name");
     require(type_of(list.Get()) == UIA_ListControlTypeId ||
             type_of(list.Get()) == UIA_DataGridControlTypeId, "list role");
     require(items == 2 && first && second, "folder names");
@@ -225,9 +226,9 @@ static void test(const wchar_t* exe, const wchar_t* data) {
     // meaningful UIA names. The edit field is intentionally not required.
     if (auto h = GetDlgItem(app.window, 23); h && IsWindowVisible(h)) {
         const auto lens = name_of(from(client.Get(), h).Get());
-        require(lens.find(L"Pfadlupe") != std::wstring::npos &&
+        require(lens.find(german ? L"Pfadlupe" : L"Path lens") != std::wstring::npos &&
                 lens.find(L"Testdaten") != std::wstring::npos &&
-                lens.find(L"100 %") != std::wstring::npos, "lens label");
+                lens.find(german ? L"100 %" : L"100%") != std::wstring::npos, "lens label");
         std::cout << "Lens | focus and total share accessible\n";
     }
     if (auto h = GetDlgItem(app.window, 24); h && IsWindowVisible(h)) {
@@ -235,7 +236,7 @@ static void test(const wchar_t* exe, const wchar_t* data) {
         require(path.find(L"Testdaten") != std::wstring::npos, "breadcrumb label");
         std::cout << "Path | root accessible\n";
     }
-    logical_size(client.Get(), app);
+    logical_size(client.Get(), app, german);
     ComPtr<IUIAutomationInvokePattern> invoke;
     check(button->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&invoke)), "InvokePattern");
     require(invoke.Get() != nullptr, "missing InvokePattern");
@@ -254,7 +255,7 @@ static void test(const wchar_t* exe, const wchar_t* data) {
         } else if (t == UIA_HeaderItemControlTypeId) {
             ++headers;
             auto header = name_of(e.Get());
-            if (header.find(L"Größe") != std::wstring::npos &&
+            if (header.find((german ? L"Größe" : L"Size")) != std::wstring::npos &&
                 header.find(L"↓") != std::wstring::npos) metric_header = true;
         } else if (t == UIA_TextControlTypeId) {
             ++cells;
@@ -296,7 +297,10 @@ static void test(const wchar_t* exe, const wchar_t* data) {
 int wmain(int argc, wchar_t** argv) {
     if (argc != 3 || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 2;
     int result = 0;
-    try { test(argv[1], argv[2]); }
+    try {
+        test(argv[1], argv[2], false);
+        test(argv[1], argv[2], true);
+    }
     catch (const std::exception& e) {
         std::cerr << "UIA test failed: " << e.what() << '\n';
         result = 1;

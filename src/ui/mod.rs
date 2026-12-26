@@ -1,5 +1,14 @@
 //! Native app shell. The UI thread owns every HWND. Background workers pass
 //! immutable results through a bounded channel, identified by generation number.
+use rustytree::{
+    PRODUCT, archive,
+    format::{bytes, date, decimal, number, share},
+    fs,
+    i18n::{self, Language},
+    model::{Index, Metric, NONE},
+    query::{self, Column, Mode, ResultSet, View},
+    scan::{self, Control, Progress},
+};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -7,14 +16,6 @@ use std::{
     sync::{Arc, mpsc},
     thread,
     time::Instant,
-};
-use tiefgang::{
-    PRODUCT, archive,
-    format::{bytes, date, number, share},
-    fs,
-    model::{Index, Metric, NONE},
-    query::{self, Column, Mode, ResultSet, View},
-    scan::{self, Control, Progress},
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -26,19 +27,25 @@ use windows_sys::Win32::{
 mod native;
 mod skin;
 use skin::*;
-mod de;
 mod draw;
 mod menus;
 mod panel;
+mod strings;
 mod transfer;
-use de::*;
 use native::*;
+use strings::*;
 mod app;
 use app::*;
 mod actions;
+mod language;
 mod table;
 
 const READY: u32 = WM_APP + 1;
+
+fn spawn_localized(run: impl FnOnce() + Send + 'static) {
+    let lang = i18n::language();
+    thread::spawn(move || i18n::with_language(lang, run));
+}
 
 thread_local! {
     static STATE:RefCell<Option<App>>=const{RefCell::new(None)};
@@ -280,7 +287,7 @@ pub fn run() {
             dwICC: ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES,
         });
         let instance = GetModuleHandleW(null());
-        let class = wide("TiefgangMainWindow");
+        let class = wide(concat!(env!("PRODUCT"), "MainWindow"));
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(procedure),
@@ -296,7 +303,8 @@ pub fn run() {
         let mut work = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0);
         let scale = GetDpiForSystem() as i32;
-        let source = std::env::args_os().nth(1);
+        let (source, session_language) = language::startup(std::env::args_os().skip(1));
+        i18n::set_language(session_language.unwrap_or_else(language::preference));
         let (dw, dh) = if source.is_none() {
             (900, 302)
         } else {
@@ -323,6 +331,7 @@ pub fn run() {
             return;
         }
         let mut app = App::new(w);
+        app.save_language = session_language.is_none();
         if source.is_none() {
             app.compact = Some((width, height));
         }

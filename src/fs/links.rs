@@ -3,6 +3,7 @@ use super::Entry;
 use super::native::{File, open};
 use super::records::{field, malformed, wide};
 use super::source::{Source, fixed, simple_name};
+use crate::diagnostics as diag;
 use std::io;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::SystemServices::*;
@@ -27,19 +28,16 @@ pub(super) fn recall(attr: u32, tag: u32) -> bool {
 pub(super) fn offline(e: &mut Entry, tag: u32, allocation: Option<u64>) {
     e.skip = true;
     e.kind = if cloud(tag) {
-        "Cloud-Platzhalter"
+        diag::CLOUD
     } else {
-        "Offline / Abruf möglich"
+        diag::OFFLINE
     }
     .into();
     e.issue = if e.attr & FILE_ATTRIBUTE_DIRECTORY != 0 {
-        format!("{} – zum Schutz vor einem Abruf ausgelassen", e.kind)
+        format!("{} – {}", e.kind, diag::SKIP_DOWNLOAD)
     } else {
         e.allocated = allocation;
-        format!(
-            "{} – nur Verzeichnisdaten, lokale Belegung und Zusatzströme nicht am Handle geprüft",
-            e.kind
-        )
+        format!("{} – {}", e.kind, diag::DIRECTORY_ONLY)
     };
 }
 
@@ -133,15 +131,15 @@ fn local_target(src: &Source, target: &[u16], relative: bool) -> Option<Vec<u16>
 fn classify(h: &File, src: &Source, tag: u32) -> io::Result<(&'static str, &'static str)> {
     let (target, relative) = substitute(&h.reparse()?, tag)?;
     if tag == IO_REPARSE_TAG_MOUNT_POINT && is_volume(&target) {
-        return Ok(("Volume-Mountpoint", "anderes Volume nicht betreten"));
+        return Ok((diag::MOUNT, diag::OTHER_VOLUME));
     }
     let kind = if tag == IO_REPARSE_TAG_MOUNT_POINT {
-        "Junction"
+        diag::JUNCTION
     } else {
-        "Symbolischer Link"
+        diag::SYMLINK
     };
     let Some(target) = local_target(src, &target, relative) else {
-        return Ok((kind, "Ziel nicht geprüft, Verweis nicht verfolgt"));
+        return Ok((kind, diag::UNCHECKED));
     };
     // Nur ein Existenztest auf demselben lokalen Laufwerk. Kein Listing,
     // kein Auflösen weiterer Verweise, keine Prüfung entfernter Ziele.
@@ -152,11 +150,11 @@ fn classify(h: &File, src: &Source, tag: u32) -> io::Result<(&'static str, &'sta
                     || src.nt[target.len()] == 92
                     || target.len() == 7) =>
         {
-            "zeigt auf übergeordneten Ordner, nicht verfolgt"
+            diag::ANCESTOR
         }
-        Ok(_) => "Ziel vorhanden, nicht verfolgt",
-        Err(e) if e.kind() == io::ErrorKind::NotFound => "defekt – Ziel fehlt, nicht verfolgt",
-        Err(_) => "Ziel nicht prüfbar, nicht verfolgt",
+        Ok(_) => diag::EXISTS,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => diag::BROKEN,
+        Err(_) => diag::UNVERIFIABLE,
     };
     Ok((kind, msg))
 }
@@ -172,27 +170,29 @@ pub(super) fn mark(e: &mut Entry, h: &File, src: &Source, tag: u32) {
                 }
                 Err(err) => {
                     e.kind = if tag == IO_REPARSE_TAG_SYMLINK {
-                        "Symbolischer Link"
+                        diag::SYMLINK
                     } else {
-                        "Junction / Mountpoint"
+                        diag::JUNCTION_OR_MOUNT
                     }
                     .into();
-                    e.issue = format!("{} – Verweis nicht lesbar ({err}), nicht verfolgt", e.kind);
+                    e.issue = format!(
+                        "{} – {} ({err}){}",
+                        e.kind,
+                        diag::UNREADABLE,
+                        diag::NOT_FOLLOWED
+                    );
                 }
             }
         }
         _ => {
             e.kind = match tag {
-                IO_REPARSE_TAG_WOF => "Windows-Komprimierung".into(),
-                IO_REPARSE_TAG_DEDUP => "Deduplizierung".into(),
-                IO_REPARSE_TAG_APPEXECLINK => "App-Verweis".into(),
-                _ => format!("Reparse-Punkt 0x{tag:08X}"),
+                IO_REPARSE_TAG_WOF => diag::WOF.into(),
+                IO_REPARSE_TAG_DEDUP => diag::DEDUP.into(),
+                IO_REPARSE_TAG_APPEXECLINK => diag::APP_LINK.into(),
+                _ => format!("{}{tag:08X}", diag::REPARSE),
             };
             e.skip = true;
-            e.issue = format!(
-                "{} – nur eigene Metadaten, Ziel und geteilte Bereiche nicht erfasst",
-                e.kind
-            );
+            e.issue = format!("{} – {}", e.kind, diag::OWN_METADATA);
         }
     }
 }

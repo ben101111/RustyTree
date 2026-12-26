@@ -1,13 +1,14 @@
 //! Public-API acceptance tests. No paths from the fixture index are accessed.
+use rustytree::archive::{ChangeKind, Format, GroupRow, Scope, compare, export, load, save};
+use rustytree::fs::{Entry, Volume};
+use rustytree::i18n::{Language, with_language};
+use rustytree::model::{Identity, Index, Metric};
+use rustytree::scan::{Control, scan};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
-use tiefgang::archive::{ChangeKind, Format, GroupRow, Scope, compare, export, load, save};
-use tiefgang::fs::{Entry, Volume};
-use tiefgang::model::{Identity, Index, Metric};
-use tiefgang::scan::{Control, scan};
 
 static GO: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(true);
@@ -483,33 +484,41 @@ fn anonymous_support_reports_never_emit_any_source_text() {
     .into_iter()
     .enumerate()
     {
-        for format in [Format::Json, Format::Csv] {
-            let path = tmp.0.join(format!("{i}-{format:?}"));
-            export(&path, &now, scope, format, true, Metric::Logical, &GO).unwrap();
-            let raw = fs::read_to_string(path).unwrap();
-            for private in [
-                "Wolkenfalter",
-                "Nachtblau",
-                "Montag",
-                "Zukunft",
-                "Änderung.",
-                ".bin",
-                "Mohn",
-                "秘密",
-                "Zugriff",
-                "Zusatz",
-                "Verschollen",
-                "privat",
-                "foobar",
-                "Testdaten",
-                "C:",
-                "D802",
-                "NTFS",
-            ] {
-                assert!(!raw.contains(private), "leak {private} in {i}-{format:?}");
+        for (locale, header) in [
+            (Language::English, "PathsAnonymized"),
+            (Language::German, "PfadeAnonymisiert"),
+        ] {
+            for format in [Format::Json, Format::Csv] {
+                let path = tmp.0.join(format!("{i}-{locale:?}-{format:?}"));
+                with_language(locale, || {
+                    export(&path, &now, scope, format, true, Metric::Logical, &GO)
+                })
+                .unwrap();
+                let raw = fs::read_to_string(path).unwrap();
+                for private in [
+                    "Wolkenfalter",
+                    "Nachtblau",
+                    "Montag",
+                    "Zukunft",
+                    "Änderung.",
+                    ".bin",
+                    "Mohn",
+                    "秘密",
+                    "Zugriff",
+                    "Zusatz",
+                    "Verschollen",
+                    "privat",
+                    "foobar",
+                    "Testdaten",
+                    "C:",
+                    "D802",
+                    "NTFS",
+                ] {
+                    assert!(!raw.contains(private), "leak {private} in {i}-{format:?}");
+                }
+                assert!(raw.contains(header));
+                assert!(raw.contains("1970-01-01T00:00:00.1234567Z"));
             }
-            assert!(raw.contains("PfadeAnonymisiert"));
-            assert!(raw.contains("1970-01-01T00:00:00.1234567Z"));
         }
     }
 }
@@ -547,6 +556,159 @@ fn invalid_report_cleans_only_its_own_output_and_rejects_alt_streams() {
     assert_eq!(fs::read(output).unwrap(), original);
 }
 
+fn read_report(index: &Index, scope: Scope<'_>, format: Format) -> String {
+    let tmp = Data::new();
+    let path = tmp.0.join("Report");
+    export(&path, index, scope, format, false, Metric::Logical, &GO).unwrap();
+    fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn english_default_and_german_export_schema_match_in_csv_and_json() {
+    const EN: &str = concat!(
+        "Scope,Rows,Method,Metric,Root,StartUTC,EndUTC,BaselineStartUTC,BaselineEndUTC,",
+        "Elevated,Cancelled,ScanIncomplete,TotalIssues,PathsAnonymized,",
+        "Kind,Name,Path,PathUTF16Hex,Bytes,LogicalBytes,AllocatedBytes,UniqueBytes,ADSBytes,",
+        "Files,Folders,Attributes,ModifiedUTC,Links,Reference,Skipped,Incomplete,Issue,",
+        "Change,BeforeBytes,NowBytes,DeltaBytes"
+    );
+    const DE: &str = concat!(
+        "Umfang;Zeilen;Methode;Metrik;Wurzel;BeginnUTC;EndeUTC;ReferenzBeginnUTC;ReferenzEndeUTC;",
+        "Erhoeht;Abgebrochen;ScanUnvollstaendig;HinweiseGesamt;PfadeAnonymisiert;",
+        "Art;Name;Pfad;PfadUTF16Hex;Bytes;LogischBytes;BelegtBytes;EindeutigBytes;DavonADSBytes;",
+        "Dateien;Ordner;Attribute;GeaendertUTC;Links;Verweis;Uebersprungen;Unvollstaendig;Hinweis;",
+        "Aenderung;VorherBytes;JetztBytes;DeltaBytes"
+    );
+    let old = changes(false, false);
+    let now = changes(true, true);
+    let diff = compare(&old, &now, Metric::Logical, &GO).unwrap();
+    let scope = Scope::Compare(&old, &diff);
+    let verify = |header: &str, sep: char, array: &str, metric: &str, change: &str| {
+        let csv = read_report(&now, scope, Format::Csv);
+        let json = read_report(&now, scope, Format::Json);
+        let (first, rows) = csv
+            .strip_prefix('\u{feff}')
+            .unwrap()
+            .split_once("\r\n")
+            .unwrap();
+        assert_eq!(first, header);
+        assert_eq!(rows.lines().count(), diff.len());
+        for line in rows.lines() {
+            let mut quoted = false;
+            let separators = line
+                .chars()
+                .filter(|&ch| {
+                    if ch == '"' {
+                        quoted = !quoted;
+                    }
+                    !quoted && ch == sep
+                })
+                .count();
+            assert!(!quoted);
+            assert_eq!(separators, header.matches(sep).count());
+        }
+        for key in header.split(sep) {
+            assert!(json.contains(&format!("\"{key}\":")), "{key}");
+        }
+        assert!(json.contains(&format!("\"{array}\":[")));
+        assert!(json.contains(metric) && json.contains(change));
+        assert!(json.contains("\"DeltaBytes\":-41943040"));
+        assert!(json.contains("\"DeltaBytes\":220200960"));
+        assert!(json.contains("\"Name\":\"Wachstum\""));
+    };
+    verify(
+        EN,
+        ',',
+        "Entries",
+        "\"Metric\":\"Size\"",
+        "\"Change\":\"Grew\"",
+    );
+    with_language(Language::German, || {
+        verify(
+            DE,
+            ';',
+            "Eintraege",
+            "\"Metrik\":\"Größe\"",
+            "\"Aenderung\":\"Gewachsen\"",
+        );
+    });
+    assert!(read_report(&now, Scope::View(&[]), Format::Csv).contains("\"Empty view\""));
+}
+
+#[test]
+fn changing_language_localizes_diagnostics_without_altering_snapshot_bytes_or_filenames() {
+    let tmp = Data::new();
+    let input = tmp.0.join("Eingang.tfg");
+    let output = tmp.0.join("Output.tfg");
+    let mut index = collection();
+    let mut entry = file("Symbolischer Link", 2, 1024);
+    entry.issue = "Junction – defekt – Ziel fehlt, nicht verfolgt".into();
+    index.push(0, entry).unwrap();
+    index.finish();
+    with_language(Language::German, || save(&input, &index, &GO)).unwrap();
+    let restored = load(&input, &GO).unwrap();
+    let issues = Scope::Problems(&[0]);
+    let en = read_report(&restored, issues, Format::Json);
+    assert!(en.contains("\"Issue\":\"Junction – broken link – target missing, link skipped\""));
+    assert!(en.contains("\"Name\":\"Symbolischer Link\""));
+    let de = with_language(Language::German, || {
+        read_report(&restored, issues, Format::Json)
+    });
+    assert!(de.contains("\"Hinweis\":\"Junction – defekt – Ziel fehlt, nicht verfolgt\""));
+    save(&output, &restored, &GO).unwrap();
+    assert_eq!(fs::read(input).unwrap(), fs::read(output).unwrap());
+}
+
+#[test]
+fn translated_groups_keep_extensions_and_exact_byte_totals() {
+    let index = example();
+    let groups = ["Ohne Erweiterung", "Letzte 24 Stunden", ".Unbekannt"].map(|title| GroupRow {
+        title: title.into(),
+        bytes: 42,
+        count: 4,
+        incomplete: false,
+    });
+    let scope = Scope::Groups(&groups);
+    let en = read_report(&index, scope, Format::Json);
+    assert!(en.contains("\"Name\":\"No extension\""));
+    assert!(en.contains("\"Name\":\"Last 24 hours\""));
+    let de = with_language(Language::German, || {
+        read_report(&index, scope, Format::Json)
+    });
+    assert!(de.contains("\"Name\":\"Ohne Erweiterung\""));
+    assert!(de.contains("\"Name\":\"Letzte 24 Stunden\""));
+    for data in [en, de] {
+        assert!(data.contains("\"Name\":\".Unbekannt\""));
+        assert_eq!(data.matches("\"Bytes\":42,").count(), 3);
+    }
+}
+
+#[test]
+fn localized_errors_retain_their_machine_readable_error_kinds() {
+    let tmp = Data::new();
+    let path = tmp.0.join("Broken.tfg");
+    fs::write(&path, b"broken").unwrap();
+    let verify = |bad: &str, exists: &str| {
+        let error = load(&path, &GO).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), bad);
+        let error = save(&path, &example(), &GO).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(error.to_string(), exists);
+    };
+    verify(
+        "Invalid or damaged snapshot",
+        "This file already exists. Choose a different name.",
+    );
+    with_language(Language::German, || {
+        verify(
+            "Ungültige oder beschädigte Bestandsdatei",
+            "Datei existiert bereits. Bitte einen anderen Namen wählen.",
+        );
+    });
+    assert_eq!(fs::read(path).unwrap(), b"broken");
+}
+
 #[test]
 fn csv_formula_protection_and_json_exactness() {
     let mut idx = collection();
@@ -567,33 +729,35 @@ fn csv_formula_protection_and_json_exactness() {
         "\u{200b}=1",
         "\u{202e}=1",
         "a\";=Z",
+        "a\",=Z",
     ];
     for (i, name) in titles.into_iter().enumerate() {
         idx.push(0, file(name, i as u8 + 4, 9_007_199_254_740_993))
             .unwrap();
     }
     idx.finish();
-    let tmp = Data::new();
-    let csv = tmp.0.join("Bericht.csv");
-    let json = tmp.0.join("Bericht.json");
-    for (path, format) in [(&csv, Format::Csv), (&json, Format::Json)] {
-        export(path, &idx, Scope::All, format, false, Metric::Logical, &GO).unwrap();
-        let data = fs::read_to_string(path).unwrap();
-        assert!(data.contains("9007199254740993"));
-        assert!(data.contains("1970-01-01T00:00:00.1234567Z"));
+    for locale in [Language::English, Language::German] {
+        with_language(locale, || {
+            let csv = read_report(&idx, Scope::All, Format::Csv);
+            let json = read_report(&idx, Scope::All, Format::Json);
+            for data in [&csv, &json] {
+                assert!(data.contains("9007199254740993"));
+                assert!(data.contains("1970-01-01T00:00:00.1234567Z"));
+            }
+            assert!(csv.starts_with('\u{feff}'));
+            assert_eq!(csv.lines().count(), titles.len() + 2);
+            assert_eq!(csv.matches("\"Text · ").count(), titles.len() - 2);
+            assert!(csv.contains("\"a\"\";=Z\""));
+            assert!(csv.contains("\"a\"\",=Z\""));
+            assert!(json.starts_with('{') && json.trim_end().ends_with("]}"));
+            assert!(json.contains("\"Name\":\"a\\\";=Z\""));
+            assert!(json.contains("\"Name\":\"a\\\",=Z\""));
+            assert!(json.contains("\"Name\":\"\\t=1\""));
+            assert!(json.contains("\"Name\":\"\\n=1\""));
+            assert!(json.contains("\"Bytes\":9007199254740993,"));
+            assert!(json.contains("\"Name\":\"=1+2\""));
+        });
     }
-    let a = fs::read_to_string(csv).unwrap();
-    assert!(a.starts_with('\u{feff}'));
-    assert_eq!(a.lines().count(), titles.len() + 2);
-    assert_eq!(a.matches("\"Text · ").count(), titles.len() - 1);
-    assert!(a.contains("\"a\"\";=Z\""));
-    let b = fs::read_to_string(json).unwrap();
-    assert!(b.starts_with('{') && b.trim_end().ends_with("]}"));
-    assert!(b.contains("\"Name\":\"a\\\";=Z\""));
-    assert!(b.contains("\"Name\":\"\\t=1\""));
-    assert!(b.contains("\"Name\":\"\\n=1\""));
-    assert!(b.contains("\"Bytes\":9007199254740993,"));
-    assert!(b.contains("\"Name\":\"=1+2\""));
 }
 
 #[test]
@@ -649,7 +813,7 @@ fn buffered_snapshot_round_trip() {
         _ => (25, 100, 1),
     };
     if passes > 1 {
-        let volume = tiefgang::fs::volume(&fs::canonicalize(&tmp.0).unwrap()).unwrap();
+        let volume = rustytree::fs::volume(&fs::canonicalize(&tmp.0).unwrap()).unwrap();
         assert!(
             volume.available > 512 * MIB,
             "Mindestens 512 MiB freier Testplatz erforderlich"
@@ -701,7 +865,7 @@ fn buffered_snapshot_round_trip() {
 }
 #[test]
 fn today_includes_large_unchanged_files_and_retains_keys() {
-    use tiefgang::query::{Column, Mode, View, project};
+    use rustytree::query::{Column, Mode, View, project};
     let mut old = collection();
     let mut new = collection();
     for index in [&mut old, &mut new] {
@@ -720,7 +884,7 @@ fn today_includes_large_unchanged_files_and_retains_keys() {
         ..Default::default()
     };
     let diff = project(&new, &view, Some(&old), &GO).unwrap();
-    let id = |r: &tiefgang::query::ResultSet, previous| {
+    let id = |r: &rustytree::query::ResultSet, previous| {
         r.identity(
             r.changes
                 .iter()

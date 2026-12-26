@@ -90,24 +90,24 @@ $keysMeasured=@()
 $keyDrawn=[Collections.Generic.List[double]]::new()
 $scrollDrawn=[Collections.Generic.List[double]]::new()
 if ($Workload -notlike '*.tfg'){
-    $null=Wait-StatusMatch '\d+\.\d+ Dateien'
+    $null=Wait-StatusMatch '\d+,\d+ files'
     $null=[TestWindow]::SendMessage($Window,273,14,0)
-    $null=Wait-StatusMatch 'Pausiert'
+    $null=Wait-StatusMatch 'Paused'
     Start-Sleep -Milliseconds 140
     $pause=Read-State
     Start-Sleep -Milliseconds 170
     if((Read-State) -ne $pause){throw 'unstable pause'}
     $null=[TestWindow]::SendMessage($Window,273,14,0)
-    $null=Wait-StatusMatch 'Analysiere|Auswertung'
+    $null=Wait-StatusMatch 'Scanning|Calculating totals'
     $null=[TestWindow]::PostMessage($List,256,36,0)
     Start-Sleep -Milliseconds 50
     for ($i=0;$i -lt 100;$i++){
-        if((Read-State) -notmatch 'Analysiere') {break}
+        if((Read-State) -notmatch 'Scanning') {break}
         $key=if (($i%30) -lt 15){40}else{38}
         $keysMeasured+=Measure-Input $key $keyDrawn
     }
 }
-$finished=Wait-StatusMatch 'Fertig|Bestand · offline'
+$finished=Wait-StatusMatch '^(Complete|Snapshot · offline)'
 $scanMs=[math]::Round($elapsed.Elapsed.TotalMilliseconds,3)
 $states.Add((Measure-State 'scan'))
 $elapsed.Restart()
@@ -127,7 +127,7 @@ $term=if($Workload -like '*.tfg'){'Rechnung'}else{'messung-0998.img'}
 $null=[TestWindow]::PutString($filter,12,0,$term)
 $elapsed.Restart()
 $null=[TestWindow]::SendMessage($Window,273,27,0)
-$match=Wait-StatusMatch '1\.000 Treffer|50\.001 Treffer'
+$match=Wait-StatusMatch '1,000 matches|50,001 matches'
 Show-Frame
 $searchMs=[math]::Round($elapsed.Elapsed.TotalMilliseconds,3)
 $states.Add((Measure-State 'search'))
@@ -139,21 +139,21 @@ if ($restored -ne $top){throw "scroll position $top restored to $restored"}
 if ($Workload -notlike '*.tfg'){
     for($i=1;$i -le $Cycles;$i++){
         Submit-Path $bigPath
-        $null=Wait-StatusMatch '\d+\.\d+ Dateien'
+        $null=Wait-StatusMatch '\d+,\d+ files'
         $elapsed.Restart()
         $null=[TestWindow]::SendMessage($Window,273,15,0)
-        $null=Wait-StatusMatch 'Abbruch|Teilergebnis'
+        $null=Wait-StatusMatch 'Cancellation|Partial result'
         Show-Frame
         $ack=[math]::Round($elapsed.Elapsed.TotalMilliseconds,3)
         $done=$null
         if($i%2 -eq 1){
-            $null=Wait-StatusMatch 'Teilergebnis'
+            $null=Wait-StatusMatch 'Partial result'
             $done=[math]::Round($elapsed.Elapsed.TotalMilliseconds,3)
         }
         Submit-Path $smallPath
-        $null=Wait-StatusMatch 'Fertig.+101 Dateien.+2 Ordner'
+        $null=Wait-StatusMatch '^Complete.+101 files.+2 folders'
         Start-Sleep -Milliseconds 160
-        if((Read-State) -notmatch 'Fertig.+101 Dateien.+2 Ordner' -or (Read-Count) -ne 2){throw 'Stale scan information'}
+        if((Read-State) -notmatch '^Complete.+101 files.+2 folders' -or (Read-Count) -ne 2){throw 'Stale scan information'}
         $entry=Measure-State "cycle$i"
         $entry|Add-Member -NotePropertyName FeedbackMs -NotePropertyValue $ack
         $entry|Add-Member -NotePropertyName StoppedMs -NotePropertyValue $done

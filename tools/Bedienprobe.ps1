@@ -26,7 +26,7 @@ $test="$PSScriptRoot\Desktop.ps1"
 function Invoke-DesktopCase([string]$CaseName,[string]$TestSource,[string]$TestSteps,[int]$W=1366,[int]$H=768) {
     Write-Host "Prüfe $CaseName"
     try {
-        & $test -Exe $program -Source $TestSource -OutDir $captures -Width $W -Height $H -Steps $TestSteps
+        & $test -Exe $program -Language de -Source $TestSource -OutDir $captures -Width $W -Height $H -Steps $TestSteps
     } catch {throw "$CaseName fehlgeschlagen. $($_.Exception.Message)"}
 }
 function Read-Report([string]$Path,[int]$Rows,[string]$Scope){

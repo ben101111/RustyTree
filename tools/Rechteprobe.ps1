@@ -29,7 +29,7 @@ $rule=[Security.AccessControl.FileSystemAccessRule]::new($identity.User,[Securit
 $original=Get-Acl -LiteralPath $folder
 $limited=Get-Acl -LiteralPath $folder
 $limited.AddAccessRule($rule)
-$null=& $desktop -Exe $program -Source $source -OutDir $work -Steps "ready=Fertig;expect=6,1 Datei.*1 Ordner;cmd=32;wait=500;filename=$before;ok;wait=230"
+$null=& $desktop -Exe $program -Language de -Source $source -OutDir $work -Steps "ready=Fertig;expect=6,1 Datei.*1 Ordner;cmd=32;wait=500;filename=$before;ok;wait=230"
 if(![IO.File]::Exists($before)){throw 'Stand vor der Rechteänderung fehlt.'}
 try{
     Set-Acl -LiteralPath $folder -AclObject $limited
@@ -37,7 +37,7 @@ try{
     try{$null=[IO.Directory]::GetFileSystemEntries($folder)}
     catch [UnauthorizedAccessException] {$denied=$true}
     if(!$denied){throw 'Auflisten im Testverzeichnis weiterhin möglich.'}
-    $null=& $desktop -Exe $program -Source $source -OutDir $work -Steps "ready=Unvollständig;expect=30,1 Hinweis;cmd=33;wait=460;filename=$before;rows=3;shot=Rechte;cmd=41;choose=1;choose=4;wait=460;filename=$out;ok;wait=230"
+    $null=& $desktop -Exe $program -Language de -Source $source -OutDir $work -Steps "ready=Unvollständig;expect=30,1 Hinweis;cmd=33;wait=460;filename=$before;rows=3;shot=Rechte;cmd=41;choose=1;choose=4;wait=460;filename=$out;ok;wait=230"
     $report=Get-Content -Raw -Encoding utf8 -LiteralPath $out | ConvertFrom-Json
     if(!$report.ScanUnvollstaendig -or !$report.PfadeAnonymisiert -or $report.Eintraege.Count -ne 3 -or
        @($report.Eintraege | Where-Object {$_.Aenderung -ne 'Unklar' -or $null -ne $_.DeltaBytes}).Count -or
@@ -49,7 +49,7 @@ try{
     $identity.Dispose()
 }
 if([IO.Directory]::GetFileSystemEntries($folder).Count -ne 1){throw 'Auflistung nach der Wiederherstellung fehlgeschlagen.'}
-$null=& $desktop -Exe $program -Source $source -OutDir $work -Steps 'ready=Fertig;expect=6,1 Datei.*1 Ordner;expect=30,0 Hinweise;key=13;rows=1'
+$null=& $desktop -Exe $program -Language de -Source $source -OutDir $work -Steps 'ready=Fertig;expect=6,1 Datei.*1 Ordner;expect=30,0 Hinweise;key=13;rows=1'
 [pscustomobject]@{
     SHA256=(Get-FileHash -LiteralPath $program).Hash
     AuflistenVerweigert=$denied

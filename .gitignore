@@ -1,6 +1,7 @@
 /qa/
 /dist/
 /target/
+/GitHub/
 *.pdb
 *.ilk
 *.user

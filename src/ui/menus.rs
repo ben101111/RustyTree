@@ -51,78 +51,92 @@ impl App {
         };
         let mut m = Vec::new();
         if let Some(id) = self.first_key() {
-            m.push((FILE_INFO, word::ENTRY_DETAILS));
+            m.push((FILE_INFO, word::entry_details()));
             if self.view.mode != Mode::Tree {
-                m.push((SHOW_TREE, word::IN_TREE))
+                m.push((SHOW_TREE, word::in_tree()))
             }
             if !index.offline {
-                m.push((EXPLORE, word::OPEN_EXPLORER));
-                m.push((PROPS, word::PROPERTIES));
+                m.push((EXPLORE, word::open_explorer()));
+                m.push((PROPS, word::properties()));
             }
-            m.push((COPY, word::COPY_PATH));
+            m.push((COPY, word::copy_path()));
             if index.node(id).links > 1 {
-                m.push((LINKS, word::ALIASES));
+                m.push((LINKS, word::aliases()));
             }
-            m.extend([(0, ""), (SELECT, word::REVIEW)]);
+            m.extend([(0, ""), (SELECT, word::review())]);
             if !index.offline {
-                m.push((RECHECK, word::RECHECK));
+                m.push((RECHECK, word::recheck()));
             }
         }
         if self.view.mode == Mode::Changes
             && self.first_key().is_none()
             && self.first_selected().is_some()
         {
-            m.push((COPY, word::COPY_PATH));
+            m.push((COPY, word::copy_path()));
         }
-        m.push((EXPORT, word::EXPORT));
+        m.push((EXPORT, word::export()));
         if self.view.mode.individual() {
-            m.push((COLUMNS, word::COLUMNS));
+            m.push((COLUMNS, word::columns()));
         }
-        m.push((DETAILS, word::DETAILS));
+        m.push((DETAILS, word::details()));
         popup(self.window, &m, pos, App::act);
     }
     pub fn main_menu(&mut self) {
-        let mut m = vec![(BROWSE, word::PICK_FOLDER), (PATH_EDIT, word::EDIT_PATH)];
+        let mut m = vec![
+            (BROWSE, word::pick_folder()),
+            (PATH_EDIT, word::edit_path()),
+        ];
         if !self.home {
-            m.insert(0, (HOME, word::DRIVES));
+            m.insert(0, (HOME, word::drives()));
         }
         if !self.scanning {
-            m.push((LOAD, word::LOAD));
+            m.push((LOAD, word::load()));
             if let Some(i) = self.index.as_ref() {
                 if !i.cancelled {
                     if !i.offline {
-                        m.push((SAVE, word::SAVE));
+                        m.push((SAVE, word::save()));
                     }
-                    m.push((COMPARE, word::COMPARE));
+                    m.push((COMPARE, word::compare()));
                 }
                 m.extend([
-                    (EXPORT, word::EXPORT),
+                    (EXPORT, word::export()),
                     (0, ""),
-                    (TAB_EXTRA, word::CHOOSE_VIEW),
-                    (FIND, word::SEARCH),
-                    (ISSUES, word::ISSUES),
-                    (DETAILS, word::DETAILS),
+                    (TAB_EXTRA, word::choose_view()),
+                    (FIND, word::search()),
+                    (ISSUES, word::issues()),
+                    (DETAILS, word::details()),
                 ]);
                 if !i.offline {
-                    m.push((SUBSCAN, word::RELOAD_FOLDER));
+                    m.push((SUBSCAN, word::reload_folder()));
                 }
                 if self.view.mode.individual() {
-                    m.push((SELECT, word::REVIEW));
+                    m.push((SELECT, word::review()));
                 }
                 m.push((0, ""));
                 if self.view.mode == Mode::Changes {
-                    m.extend([(UPDATES, word::GROWTH), (TODAY, word::TODAY)]);
+                    m.extend([(UPDATES, word::growth()), (TODAY, word::today())]);
                 }
                 if self.view.mode.individual() {
-                    m.push((COLUMNS, word::COLUMNS));
+                    m.push((COLUMNS, word::columns()));
                 }
                 if !self.result.lens.is_empty() {
-                    m.push((LENS_MODE, word::LENS_MODE));
+                    m.push((LENS_MODE, word::lens_mode()));
                 }
-                m.push((EXACT, if self.exact { word::IEC } else { word::EXACT }));
+                m.push((
+                    EXACT,
+                    if self.exact {
+                        word::iec()
+                    } else {
+                        word::exact()
+                    },
+                ));
             }
         }
-        m.extend([(STYLE, word::STYLE), (HELP, word::HELP)]);
+        m.extend([
+            (STYLE, word::style()),
+            (LANGUAGE, word::language()),
+            (HELP, word::help()),
+        ]);
         popup(self.window, &m, anchor(self.ctl(MENU)), App::act);
     }
     pub fn columns_menu(&mut self) {
@@ -151,7 +165,7 @@ impl App {
             .enumerate()
             .map(|(i, s)| (i + 1, s.as_str()))
             .collect();
-        items.extend([(0, ""), (100, word::RESTORE_COLUMNS)]);
+        items.extend([(0, ""), (100, word::restore_columns())]);
         popup(self.window, &items, anchor(self.ctl(MENU)), move |a, k| {
             if k == 100 {
                 a.extra.clear();
@@ -171,18 +185,18 @@ impl App {
         popup(
             self.window,
             &[
-                (1, word::SYSTEM_THEME),
-                (2, word::LIGHT),
-                (3, word::DARK),
-                (4, word::HIGH_CONTRAST),
+                (1, word::system_theme()),
+                (2, word::light()),
+                (3, word::dark()),
+                (4, word::high_contrast()),
                 (0, ""),
-                (10, word::SYSTEM_DPI),
-                (100, "100 %"),
-                (125, "125 %"),
-                (150, "150 %"),
-                (200, "200 %"),
+                (10, word::system_dpi()),
+                (100, i18n::text("100%", "100 %")),
+                (125, i18n::text("125%", "125 %")),
+                (150, i18n::text("150%", "150 %")),
+                (200, i18n::text("200%", "200 %")),
                 (0, ""),
-                (9, word::RESET),
+                (9, word::reset()),
             ],
             anchor(self.ctl(MENU)),
             App::apply_style,
@@ -232,9 +246,9 @@ impl App {
             .map(|(n, s)| (n + 1, s.as_str()))
             .collect();
         if start > 0 {
-            items.insert(0, (100, word::OLDER));
+            items.insert(0, (100, word::older()));
         }
-        items.extend([(0, ""), (101, word::CHANGE_PATH)]);
+        items.extend([(0, ""), (101, word::change_path())]);
         let seq = self.seq;
         popup(
             self.window,
@@ -258,23 +272,27 @@ impl App {
         let exact = |v| bytes(v, true);
         let total = |v| {
             if n.overflowed() {
-                word::OVERFLOW.into()
+                word::overflow().into()
             } else {
                 exact(v)
             }
         };
-        let mut s = format!(
-            template!(SCAN_DETAILS),
+        let mut s = phrase!(
+            SCAN_DETAILS,
             i.root.display(),
             date(i.started),
             date(i.ended),
-            if i.elevated { word::ADMIN } else { word::USER },
-            if i.cancelled {
-                word::STOPPED_SCAN
-            } else if n.incomplete() {
-                word::INCOMPLETE_SCAN
+            if i.elevated {
+                word::admin()
             } else {
-                word::FINISHED_SCAN
+                word::user()
+            },
+            if i.cancelled {
+                word::stopped_scan()
+            } else if n.incomplete() {
+                word::incomplete_scan()
+            } else {
+                word::finished_scan()
             },
             number(n.files as u64),
             number(i.identities as u64),
@@ -287,8 +305,8 @@ impl App {
         );
         if let Some(v) = i.volume.as_ref() {
             let used = v.total.saturating_sub(v.free);
-            s.push_str(&format!(
-                template!(VOLUME),
+            s.push_str(&phrase!(
+                VOLUME,
                 v.root,
                 v.label,
                 v.fs,
@@ -299,20 +317,20 @@ impl App {
             ));
             if i.root.parent().is_none() && n.known(Metric::Unique) {
                 let diff = used as i128 - n.unique as i128;
-                s.push_str(&format!(
-                    template!(VOLUME_DIFF),
+                s.push_str(&phrase!(
+                    VOLUME_DIFF,
                     if diff >= 0 { "+" } else { "−" },
                     exact(diff.unsigned_abs() as u64)
                 ));
             } else if i.root.parent().is_some() {
-                s.push_str(word::NOT_VOLUME);
+                s.push_str(word::not_volume());
             } else {
-                s.push_str(word::UNCLEAR_DIFF);
+                s.push_str(word::unclear_diff());
             }
         } else {
-            s.push_str(word::NO_VOLUME);
+            s.push_str(word::no_volume());
         }
-        s.push_str(word::LIMITS);
+        s.push_str(word::limits());
         message(self.window, &s);
     }
     pub fn issue_info(&self, key: u32) {
@@ -324,23 +342,23 @@ impl App {
         };
         let n = i.node(p.node);
         let effect = if n.skipped() {
-            word::LINK_IMPACT
+            word::link_impact()
         } else if n.is_dir() {
-            word::DIR_IMPACT
+            word::dir_impact()
         } else {
-            word::FILE_IMPACT
+            word::file_impact()
         };
         let retry = if i.offline {
-            word::OFFLINE_RETRY
+            word::offline_retry()
         } else {
-            word::RETRY
+            word::retry()
         };
         message(
             self.window,
             &format!(
                 "{}\n\n{}\n\n{}\n\n{}",
                 i.path(p.node).display(),
-                p.message,
+                i18n::diagnostic(&p.message),
                 effect,
                 retry
             ),
@@ -353,18 +371,19 @@ impl App {
             if n.known(m) {
                 bytes(n.value(m), true)
             } else {
-                word::UNKNOWN.into()
+                word::unknown().into()
             }
         };
-        let mut s = format!(
-            template!(ENTRY_INFO),
+        let kind = i18n::diagnostic(i.kind(id));
+        let mut s = phrase!(
+            ENTRY_INFO,
             i.path(id).display(),
-            if !i.kind(id).is_empty() {
-                i.kind(id)
+            if !kind.is_empty() {
+                kind.as_ref()
             } else if n.is_dir() {
-                word::FOLDERS
+                word::folder()
             } else {
-                word::FILE
+                word::file()
             },
             n.attr,
             val(Metric::Logical),
@@ -373,39 +392,39 @@ impl App {
             if n.ads_known() {
                 bytes(n.ads, true)
             } else {
-                word::UNKNOWN.into()
+                word::unknown().into()
             },
             if n.ads_known() {
                 bytes(i.own_ads(id), true)
             } else {
-                word::UNKNOWN.into()
+                word::unknown().into()
             },
             date(n.modified)
         );
         if !n.is_dir() {
-            s.push_str(&format!(
-                template!(LINK_INFO),
+            s.push_str(&phrase!(
+                LINK_INFO,
                 if n.links == 0 {
-                    word::UNKNOWN.into()
+                    word::unknown().into()
                 } else {
                     n.links.to_string()
                 },
                 n.id().map_or_else(
-                    || word::UNKNOWN.into(),
+                    || word::unknown().into(),
                     |x| format!("{:016X} / {:032X}", x.volume, u128::from_le_bytes(x.id))
                 )
             ));
             if n.owner != id {
-                s.push_str(&format!(template!(CHARGED_TO), i.path(n.owner).display()));
+                s.push_str(&phrase!(CHARGED_TO, i.path(n.owner).display()));
             }
         }
         if n.incomplete() {
-            s.push_str(word::PARTIAL_VALUES);
+            s.push_str(word::partial_values());
         }
         if n.has_issue() {
             for p in i.problems.iter().filter(|p| p.node == id).take(4) {
                 s.push('\n');
-                s.push_str(&p.message)
+                s.push_str(&i18n::diagnostic(&p.message))
             }
         }
         message(self.window, &s);
@@ -414,22 +433,22 @@ impl App {
         let Some(i) = self.index.clone() else { return };
         let ids = self.file_keys();
         if ids.is_empty() {
-            message(self.window, word::SELECT_FIRST);
+            message(self.window, word::select_first());
             return;
         }
         self.cancel_previous();
-        self.busy = word::ESTIMATING.into();
+        self.busy = Some(word::estimating);
         self.status();
         let seq = self.seq;
         let output = self.sender.clone();
-        thread::spawn(move || {
+        spawn_localized(move || {
             let s = i.selection(&ids);
             let b = |x| bytes(x, true);
             let result = if s.overflow {
-                word::ESTIMATE_OVERFLOW.to_string()
+                word::estimate_overflow().to_string()
             } else {
-                format!(
-                    template!(ESTIMATE),
+                phrase!(
+                    ESTIMATE,
                     marks(ids.len()),
                     s.nested,
                     b(s.allocated),
@@ -439,9 +458,9 @@ impl App {
                     b(s.releasable),
                     paths(s.unknown),
                     if s.partial || i.cancelled {
-                        word::INCOMPLETE_DATA
+                        word::incomplete_data()
                     } else {
-                        word::ESTIMATE_ONLY
+                        word::estimate_only()
                     }
                 )
             };

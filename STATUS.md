@@ -1,4 +1,4 @@
-# Tiefgang · Arbeitsstand
+# RustyTree · Arbeitsstand
 
 ## 26.12.2026 · Aufbau
 Leeres Projekt, keine lokalen Zusatzanweisungen. Git initialisiert. Windows 11 Enterprise Evaluation Build 26300, Hyper-V, 16 logische Prozessoren, 48 GiB RAM, 151 GiB frei auf C:. Git 2.56.1, Rust 1.100.1 MSVC x64 mit Clippy und Rustfmt, VS 18 Build Tools und SDK 10.0.26100.0 sind vorhanden. Toolchain über rust-toolchain.toml festgelegt.
@@ -62,3 +62,31 @@ Tiefgang 1.0.0 x64 ist unter dist freigegeben. Aus dem gelieferten Quellarchiv n
 Der echte NTFS-Lastbestand, die sechs erzeugten NTFS-Proben und Millionenindizes sowie 19 temporäre Compilerverzeichnisse wurden anhand der geprüften Pfade und Inhalte entfernt. Die unterbrochene Cachebereinigung wurde nach erneutem Abgleich der verbliebenen 2.005 Dateien beendet. Kein Verweis wurde bei der Bereinigung verfolgt. Der erneute Start aus dist mit dem kleinen Offline-Beispiel gelang. 12.045 Dateien in der Rangliste, Rücksprung zum Baum und Tastaturfokus auf Ben mit 50 % von Benutzer und 30 % des Scans bestätigt. Das Abschlussbild hat denselben SHA-256-Wert wie dist/Bilder/Tastatur.png. Keine laufende Prüfinstanz. Alle 46 Hashwerte, 42 lokalen Belege und 124 ZIP-Einträge geprüft.
 
 Keine offene Kernprüfung. Grenzen und nicht verfügbare optionale Testhardware stehen im Prüfbericht unter Abschnitt 7. Die signaturlose EXE darf einzeln eingesetzt werden. Für eine Wiederholung mit neu erzeugtem Lastbestand gilt pwsh -NoLogo -NoProfile -File .\Build.ps1 -Offline -MitLastmessung. Für einen geänderten Programmstand zuerst -Pruefstand verwenden und die Messwerte für die neue Binärdatei neu erheben.
+
+## 26.12.2026 · RustyTree 1.1.0, zweisprachige Ausgabe und GitHub-Ordner
+
+Seit 1.1.0 heißt das Produkt RustyTree. Der erste Start ist Englisch. Deutsch steht am Start und im Menü zur Wahl. Die gespeicherte Präferenz wurde durch einen echten Neustart geprüft und wieder auf Englisch zurückgesetzt. Beide Oberflächen, die Live-Umschaltung, Exporte, frühere Bestände und UI Automation sind einzeln geprüft. Rustfmt, Clippy mit Warnungen als Fehler und 72 Rust-Tests bestanden. Der neue Paketbau liefert auf Wunsch zusätzlich eine bereinigte Projektkopie mit portabler EXE, MIT-Lizenz, Prüfsumme, englischer Startseite und Quellen. Es erfolgt kein Upload.
+
+Im ersten kompletten Prüfstand schloss die Desktop-Steuerung ein Hinweisfenster der Testinstanz nicht zuverlässig. Die isolierte Reproduktion mit dem gleichen Datenbestand funktionierte. Die Steuerung adressiert den geprüften OK-Knopf jetzt über dessen echte Dialog-ID. Der gesamte Paket- und Leistungslauf sowie die Nachbauprüfung der GitHub-Kopie stehen noch aus.
+
+## 26.12.2026 · Vorprüfung der umbenannten EXE
+
+Der vollständige Prüfstand `qa/RT-01b.log` endete mit Code 0. Die 1.372.672 Byte große RustyTree-EXE trägt den SHA-256-Wert `3b3b11b3d0a8300b0f76ab0cd0fe1ff6dc943fcb2a546df571e8aebee326311f`. Die Referenz und der Scanner bestätigten in allen sechs Messungen je 1.000.000 Dateipfade, 1.020 Ordner, 999.000 Identitäten, 17.952.330.000 B logisch, 2.574.016.000 B belegt, 2.557.632.000 B eindeutig und 8.192.000 B benannte Ströme. Nichts ausgelassen. Median 7,951 s gegenüber 35,715 s. Median der sieben Warmstarts 111,081 ms. Im Leerlauf 2,46 MiB, nach dem echten Scan 139,29 MiB Private Bytes. 20 Abbruchzyklen bestanden.
+
+79 Aufnahmen der allgemeinen und 21 der zweisprachigen Bedienprobe. Sechs reale Aufnahmen mit synthetischen Inhalten wurden visuell geprüft und mit den vier Messdateien für die Veröffentlichung ausgewählt. 140 separate Prüfungen bestätigen Messdaten und Berichtsangaben. Die 42 bereits an anderer Stelle unverändert erhaltenen Nachweise zur alten Version liegen außerdem im eigenen QA-Archiv. Das frühere dist-Paket blieb unberührt.
+
+Der laufende Freigabelauf `qa/RT-02.log` dient dem Wiederaufbau aus 97 Quelldateien und Belegen. Das vorläufige GitHub-Paket unter qa wurde gegen alle 99 vorgesehenen Dateien und 37 lokalen Verknüpfungen geprüft. Ein direkter Cargo-Release-Build der Kopie ergab dieselbe EXE. Der erste lokale Test-Index umfasst trotz erstelltem target-Ordner genau 99 Pfade. Kein lokaler Test hat eine Gegenstelle auf GitHub.
+
+## 26.12.2026 · Freigabelauf und Git-Transport
+
+`pwsh -NoLogo -NoProfile -File .\Build.ps1 -Offline -WithLoadTest -GitHub` endete mit Code 0. Die erneute Serie bestätigte die Messabdeckung. Median 8,180 s beim echten NTFS-Scan, 35,928 s bei der seriellen Referenz. 102,929 ms Warmstart, 26,860 ms bis zu den ersten Zeilen, 138,97 MiB private Bytes nach Scan und 175,62 MiB Spitze. Weitere 20 Abbruchzyklen mit 198 Handles, vier Threads und je 101 Dateien und zwei Ordnern nach Neustart. Die in der Veröffentlichung enthaltenen Messbelege stammen aus dem ersten vollständigen Lauf derselben EXE. Beide Läufe sind im lokalen QA-Bereich dokumentiert.
+
+Der Unterordner `GitHub/RustyTree` enthält die 97 Quellen und Nachweise sowie die EXE und ihre Prüfsumme. `GitHub/RustyTree-GitHub.zip` mit SHA-256 `20b2cbac0ca6779322afb94863eb086945b5174b1361a5054849c27d528acd19` ist die geprüfte Transportkopie. Eine deutschsprachige Anleitung liegt separat in `GitHub/Upload-Hilfe.md`. Die eigenständige Prüfung von 99 Einträgen des GitHub-ZIP, 97 des Quell-ZIP und vier der portablen ZIP bestätigte jeden Bytevergleich. Die 37 Projektlinks und zehn Prüfnachweise stimmen auch hinsichtlich Groß- und Kleinschreibung. Es wurden weder Git-Metadaten noch private Dateien übernommen. Kein Upload.
+
+Im Testbereich `qa/Upload-Test ÄÖ` erzeugte Git einen Index aus allen 99 Dateien mit Baum `923d8a528532e6e039c6c3b88002004d460df58a`. Das exportierte Git-Archiv war bytegleich. Die EXE im eigentlichen Lieferordner wurde separat fünfmal gestartet. Die Sprache blieb über einen Neustart erhalten, eine temporäre Spracheinstellung ließ den Wert unverändert und die endgültige Rückstellung auf Englisch war erfolgreich. Die Prüfung umfasst die Rangliste für 101 echte Dateien, den Sprachwechsel im geöffneten Archiv, 12.045 Treffer und die Rückkehr zur vorherigen Auswahl mit Pfadlupe. Siehe `qa/RT-FinalUI.log`.
+
+## 26.12.2026 · Abschluss RustyTree 1.1.0
+
+Der erneute Offline-Build aus dem lokalen Git-Export im getrennten Ordner mit Leerzeichen und Umlauten ist mit Exitcode 0 abgeschlossen. `qa/RT-03.log` bestätigt erneut Rustfmt, Clippy, die 72 Rust-Tests, den Test der echten Windows-Oberfläche, beide Sprachen, die portable Ausführung und die Pakete. Alle 15 Dateien der Distribution einschließlich SHA256SUMS.txt sind mit dem primären Build bytegleich. Die 99 Eingabedateien des Git-Exports blieben unverändert.
+
+Der reale Lastbestand mit einer Million Pfaden sowie die fünf Testbestände mit je 4.232 Dateipfaden und zwei Junctions, die vier synthetischen Millionenindizes und die neun temporären Compilerverzeichnisse wurden kontrolliert entfernt. Alle 19 Ziele sind nachweislich entfallen. Kein Verweis wurde verfolgt. Der erneute Abgleich nach der Bereinigung bestätigte alle GitHub- und Distributionsdateien, Archive und Links. Keine laufende Prüfinstanz. Die Kopie unter `GitHub/RustyTree` ist bereit zum Veröffentlichen. Die Einschränkungen stehen in `docs/Pruefbericht.md`.

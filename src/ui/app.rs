@@ -37,6 +37,7 @@ impl Sender {
 
 pub struct App {
     pub window: HWND,
+    pub save_language: bool,
     pub controls: [HWND; MAX_CONTROL],
     pub dpi: u32,
     pub skin: Skin,
@@ -46,7 +47,7 @@ pub struct App {
     pub comparison: Option<Arc<Index>>,
     pub editing: bool,
     pub finding: bool,
-    pub busy: String,
+    pub busy: Option<fn() -> &'static str>,
     pub extra: Vec<Column>,
     pub widths: std::collections::HashMap<Column, i32>,
     pub refresh_path: Option<PathBuf>,
@@ -83,13 +84,13 @@ impl App {
         // SAFETY: This top-level window has just been created on the UI thread.
         let dpi = unsafe { GetDpiForWindow(window) }.max(96);
         let mut controls = [null_mut(); MAX_CONTROL];
-        for &(id, label) in BUTTONS {
+        for (id, label) in buttons() {
             controls[id] = child(window, id, "Button", label, BS_OWNERDRAW as u32);
         }
         let edit = child(window, PATH, "Edit", "", ES_AUTOHSCROLL as u32);
         controls[PATH] = edit;
         controls[FILTER] = child(window, FILTER, "Edit", "", ES_AUTOHSCROLL as u32);
-        for (id, label) in [(PATH, word::PATH_HINT), (FILTER, word::FILTER_HINT)] {
+        for (id, label) in [(PATH, word::path_hint()), (FILTER, word::filter_hint())] {
             send(
                 controls[id],
                 EM_SETCUEBANNER,
@@ -102,7 +103,7 @@ impl App {
             window,
             LIST,
             "SysListView32",
-            word::RESULTS,
+            word::results(),
             LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS,
         );
         controls[LIST] = list;
@@ -120,11 +121,12 @@ impl App {
             hwnd: window as usize,
         };
         let drives = sender.clone();
-        thread::spawn(move || drives.send(Event::Drives(fs::drives())));
+        spawn_localized(move || drives.send(Event::Drives(fs::drives())));
         let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
         caption(edit, &format!("{sys}\\"));
         Self {
             window,
+            save_language: true,
             controls,
             dpi,
             skin,
@@ -134,7 +136,7 @@ impl App {
             comparison: None,
             editing: false,
             finding: false,
-            busy: String::new(),
+            busy: None,
             extra: Vec::new(),
             widths: Default::default(),
             refresh_path: None,
@@ -185,11 +187,11 @@ impl App {
     }
     pub fn refresh_drives(&self) {
         let out = self.sender.clone();
-        thread::spawn(move || out.send(Event::Drives(fs::drives())));
+        spawn_localized(move || out.send(Event::Drives(fs::drives())));
     }
     pub fn read_volume(&self, root: String) {
         let out = self.sender.clone();
-        thread::spawn(move || {
+        spawn_localized(move || {
             let info = fs::volume(Path::new(&root)).ok();
             out.send(Event::Volume(root, info));
         });
@@ -199,11 +201,11 @@ impl App {
     }
     pub fn edit_hint(&self, id: usize) -> &'static str {
         if id == PATH {
-            word::PATH_HINT
+            word::path_hint()
         } else if self.view.mode == Mode::Problems {
-            word::ISSUE_HINT
+            word::issue_hint()
         } else {
-            word::FILTER_HINT
+            word::filter_hint()
         }
     }
     pub fn filter_hint(&self) {
@@ -311,11 +313,11 @@ impl App {
         self.task.cancel();
         if self.scanning {
             let old = self.task.clone();
-            thread::spawn(move || old.interrupt_io());
+            spawn_localized(move || old.interrupt_io());
         }
         self.seq += 1;
         self.task = Arc::new(Control::default());
-        self.busy.clear();
+        self.busy = None;
     }
     pub fn begin(&mut self, path: PathBuf, part: Option<u32>) {
         if path.as_os_str().is_empty() {
@@ -362,14 +364,14 @@ impl App {
         let seq = self.seq;
         native_caption(self.ctl(PATH), path.as_os_str());
         native_caption(self.ctl(CRUMB), path.as_os_str());
-        caption(self.ctl(METRIC), word::LOGICAL);
-        caption(self.ctl(PAUSE), word::PAUSE);
+        caption(self.ctl(METRIC), word::logical());
+        caption(self.ctl(PAUSE), word::pause());
         self.clear();
         self.set_count();
         self.layout();
         self.status();
         focus(self.list());
-        thread::spawn(move || {
+        spawn_localized(move || {
             let update = |p: &Progress| out.send(Event::Update(seq, p.clone()));
             let result = if part.is_none()
                 && path
@@ -404,10 +406,10 @@ impl App {
         let seq = self.seq;
         let before = self.comparison.clone();
         let c = self.task.clone();
-        self.busy = word::PROJECTING.into();
+        self.busy = Some(word::projecting);
         self.status();
         let out = self.sender.clone();
-        thread::spawn(move || {
+        spawn_localized(move || {
             let rows = query::project(&index, &target, before.as_deref(), &c.stop);
             if !c.cancelled() {
                 out.send(Event::Rows(seq, rows, target));
@@ -519,7 +521,7 @@ impl App {
                 Err(e) => message(self.window, &e),
             },
             Event::Copy(seq, clip, data) if seq == self.seq => {
-                self.busy.clear();
+                self.busy = None;
                 self.status();
                 if let Err(e) = data.and_then(|data| transfer::clipboard(self.window, clip, &data))
                 {
@@ -536,7 +538,7 @@ impl App {
                 }
             }
             Event::Notice(seq, res) if seq == self.seq => {
-                self.busy.clear();
+                self.busy = None;
                 self.layout();
                 self.status();
                 match res {
@@ -547,7 +549,7 @@ impl App {
             }
             Event::Route(seq, route) if seq == self.seq => {
                 if route.len() <= 1 {
-                    message(self.window, word::NO_LARGER_FOLDER);
+                    message(self.window, word::no_larger_folder());
                     return;
                 }
                 if let Some(&id) = route.last() {
@@ -574,14 +576,14 @@ impl App {
                     self.receive(Event::Rows(seq, Ok(table), view));
                 }
                 Err(e) => {
-                    self.busy.clear();
+                    self.busy = None;
                     self.error = e;
                     self.layout();
                     self.status();
                 }
             },
             Event::Rows(seq, r, view) if seq == self.seq => {
-                self.busy.clear();
+                self.busy = None;
                 match r {
                     Ok(table) => {
                         self.clear();
@@ -669,47 +671,47 @@ impl App {
     }
     pub fn status(&self) {
         let s = if !self.error.is_empty() {
-            self.error.clone()
+            i18n::status_error(&self.error).into_owned()
         } else if self.home {
-            word::HOME_PROMPT.into()
+            word::home_prompt().into()
         } else if self.scanning {
             let p = &self.progress;
             let name = if self.task.cancelled() {
-                word::CANCEL_REQUEST
+                word::cancel_request()
             } else if self.paused {
-                word::PAUSED
+                word::paused()
             } else if p.merging {
-                word::MERGING
+                word::merging()
             } else if p.finalizing {
-                word::FINALIZING
+                word::finalizing()
             } else if p.rechecking_root {
-                word::RECHECK_ROOT
+                word::recheck_root()
             } else {
-                word::SCANNING
+                word::scanning()
             };
-            format!(
-                template!(PROGRESS),
+            phrase!(
+                PROGRESS,
                 name,
                 file_count(p.files as u64),
-                number(p.dirs as u64),
-                format!("{:.1}", self.start.elapsed().as_secs_f32()).replace('.', ","),
+                folder_count(p.dirs as u64),
+                decimal(format!("{:.1}", self.start.elapsed().as_secs_f32())),
                 issue_count(p.problems),
                 p.current.display()
             )
-        } else if !self.busy.is_empty() {
-            self.busy.clone()
+        } else if let Some(label) = self.busy {
+            label().to_owned()
         } else if let Some(i) = self.index.as_deref() {
             let n = i.node(0);
             let name = if i.cancelled {
-                word::CANCELLED
+                word::cancelled()
             } else if i.offline && n.incomplete() {
-                word::FILE_INCOMPLETE
+                word::file_incomplete()
             } else if i.offline {
-                word::OFFLINE
+                word::offline()
             } else if n.incomplete() {
-                word::INCOMPLETE
+                word::incomplete()
             } else {
-                word::COMPLETE
+                word::complete()
             };
             let summary = if self.view.mode == Mode::Changes && self.view.today {
                 current_count(self.count())
@@ -718,38 +720,41 @@ impl App {
             } else if self.view.mode == Mode::Problems {
                 issue_count(self.count())
             } else if !matches!(self.view.mode, Mode::Tree | Mode::Map) {
-                format!(
-                    template!(MATCH_COUNT),
-                    number(self.count() as u64),
+                phrase!(
+                    MATCH_COUNT,
+                    match_count(self.count()),
                     bytes(self.result.total, self.exact),
                     if self.result.partial { " *" } else { "" }
                 )
             } else {
-                format!(
-                    template!(TOTALS),
+                phrase!(
+                    TOTALS,
                     if n.known(self.view.metric) {
                         bytes(n.value(self.view.metric), self.exact)
                     } else {
                         "—".into()
                     },
                     file_count(n.files as u64),
-                    number(n.dirs as u64)
+                    folder_count(n.dirs as u64)
                 )
             };
             let seconds = if let Some(duration) = self.last_refresh {
-                format!(template!(REFRESHED), duration.as_secs_f64()).replace('.', ",")
+                decimal(phrase!(REFRESHED, duration.as_secs_f64()))
             } else {
-                format!("{:.2}", i.ended.saturating_sub(i.started) as f64 / 1e7).replace('.', ",")
+                decimal(format!(
+                    "{:.2}",
+                    i.ended.saturating_sub(i.started) as f64 / 1e7
+                ))
             };
-            format!(template!(TIME_SUMMARY), name, summary, seconds)
+            phrase!(TIME_SUMMARY, name, summary, seconds)
         } else {
-            word::EVALUATING.into()
+            word::evaluating().into()
         };
         let s = if let Some(c) = &self.writer {
             if c.cancelled() {
-                word::CANCEL_WRITE.into()
+                word::cancel_write().into()
             } else {
-                format!(template!(WRITING), s)
+                phrase!(WRITING, s)
             }
         } else {
             s

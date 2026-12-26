@@ -47,12 +47,12 @@ Für die Auswahlprüfung legt der Test 96 Identitäten mit 240 sichtbaren und 20
 
 ## Tatsächlich verweigertes Auflisten
 
-Bei der Prüfung mit `tools/Rechteprobe.ps1 -Exe .\target\release\tiefgang.exe` legt das Skript einen eigenen Testordner und eine Datei mit 1 MiB logischer Länge an. Die EXE speichert den ersten Stand über den Dateidialog. Nur für den erzeugten Unterordner wird dem Testkonto das Auflisten ohne Vererbung verweigert. Eine unabhängige Auflistung muss mit UnauthorizedAccessException scheitern. Die EXE vergleicht den neuen unvollständigen Scan mit dem gespeicherten Stand und schreibt einen anonymen JSON-Bericht. Für Datei, Unterordner und Scanwurzel erwartet die Prüfung „Unklar“ und keine numerische Differenz. Der ursprüngliche Zugriffsstatus wird im finally-Block wiederhergestellt. Eine erneute Auflistung und ein vollständiger Scan bilden die Gegenprobe.
+Bei der Prüfung mit `tools/Rechteprobe.ps1 -Exe .\target\release\rustytree.exe` legt das Skript einen eigenen Testordner und eine Datei mit 1 MiB logischer Länge an. Die EXE speichert den ersten Stand über den Dateidialog. Nur für den erzeugten Unterordner wird dem Testkonto das Auflisten ohne Vererbung verweigert. Eine unabhängige Auflistung muss mit UnauthorizedAccessException scheitern. Die EXE vergleicht den neuen unvollständigen Scan mit dem gespeicherten Stand und schreibt einen anonymen JSON-Bericht. Für Datei, Unterordner und Scanwurzel erwartet die Prüfung „Unklar“ und keine numerische Differenz. Der ursprüngliche Zugriffsstatus wird im finally-Block wiederhergestellt. Eine erneute Auflistung und ein vollständiger Scan bilden die Gegenprobe.
 
 ## Native Windows UI Automation
 
 ```powershell
-.\tools\UIA.ps1 -Exe .\target\release\tiefgang.exe
+.\tools\UIA.ps1 -Exe .\target\release\rustytree.exe
 ```
 
 Diese Prüfung braucht eine interaktive Windows-Sitzung, die MSVC-x64-Buildtools und das Windows SDK. Das Skript kompiliert `tools/UIA.cpp` mit Warnstufe 4 und Warnungen als Fehler. Der separate Prüfprozess startet eine Kopie der angegebenen EXE in einem frischen lokalen Testordner und beobachtet ausschließlich diese eigene Instanz. Im gezeigten Ordner liegen vier künstliche Dateien in zwei Unterordnern.

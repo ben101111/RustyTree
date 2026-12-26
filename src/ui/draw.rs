@@ -73,8 +73,8 @@ impl App {
                             && self.error.is_empty()
                             && dc.width(&label, font) > available
                         {
-                            if label.starts_with(word::OFFLINE) {
-                                label = label.replacen(word::OFFLINE, word::OFFLINE_SHORT, 1);
+                            if label.starts_with(word::offline()) {
+                                label = label.replacen(word::offline(), word::offline_short(), 1);
                             }
                             label = label.replace("    ", "  ");
                             if label.ends_with(" s")
@@ -104,10 +104,10 @@ impl App {
                 };
                 let narrow = r.right < self.px(54);
                 if id == TODAY && r.right < self.px(121) {
-                    label = word::TODAY_SHORT.into();
+                    label = word::today_short().into();
                 }
                 if id == UPDATES && r.right < self.px(140) {
-                    label = word::GROWTH_SHORT.into();
+                    label = word::growth_short().into();
                 }
                 if narrow {
                     label.clear();
@@ -264,25 +264,25 @@ impl App {
             let mut r = rect(self.list());
             r.top += self.px(29);
             let text = if self.home {
-                word::FIND_DRIVES
+                word::find_drives()
             } else if self.scanning {
-                word::READ_METADATA
+                word::read_metadata()
             } else if self.view.mode == Mode::Search {
-                word::NO_RESULTS
+                word::no_results()
             } else if self.view.mode == Mode::Problems {
-                word::NO_ISSUES
+                word::no_issues()
             } else if self.view.mode == Mode::Changes {
-                word::UNCHANGED
-            } else if !self.busy.is_empty() {
-                &self.busy
+                word::unchanged()
+            } else if let Some(label) = self.busy {
+                label()
             } else if self
                 .index
                 .as_ref()
                 .is_some_and(|i| i.node(self.view.focus).incomplete())
             {
-                word::PARTIAL_FOLDER
+                word::partial_folder()
             } else {
-                word::EMPTY_VIEW
+                word::empty_view()
             };
             d.text(
                 r,

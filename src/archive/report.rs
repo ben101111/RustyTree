@@ -1,7 +1,9 @@
 //! Streaming exports. The anonymous path constructs titles from node numbers
 //! only. In particular it never attempts to redact text by substring matching.
 use super::{Change, check, invalid, write_new};
+use crate::i18n::{diagnostic, german, group_label, text};
 use crate::model::{Index, Metric, Node};
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::{self, BufWriter, Write};
 use std::os::windows::ffi::OsStrExt;
@@ -14,6 +16,16 @@ use windows_sys::Win32::System::Time::FileTimeToSystemTime;
 pub enum Format {
     Csv,
     Json,
+}
+
+impl Format {
+    fn separator(self) -> char {
+        if self == Self::Csv && german() {
+            ';'
+        } else {
+            ','
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -29,12 +41,12 @@ pub enum Scope<'a> {
     All,
     View(&'a [u32]),
     Selection(&'a [u32]),
-    /// Indizes in Index.problems, keine Knoten-IDs.
+    /// Positions in Index.problems, not node IDs.
     Problems(&'a [u32]),
     SelectedProblems(&'a [u32]),
     Groups(&'a [GroupRow]),
     SelectedGroups(&'a [GroupRow]),
-    /// Früherer Index und die angezeigte Reihenfolge der Änderungen.
+    /// The earlier index and changes in display order.
     Compare(&'a Index, &'a [Change]),
     SelectedChanges(&'a Index, &'a [Change]),
 }
@@ -42,15 +54,22 @@ pub enum Scope<'a> {
 impl Scope<'_> {
     fn describe(self, index: &Index) -> (&'static str, usize) {
         match self {
-            Self::All => ("Gesamter Scan", index.nodes.len()),
-            Self::View(ids) => ("Ansicht", ids.len()),
-            Self::Selection(ids) => ("Auswahl", ids.len()),
-            Self::Groups(rows) => ("Gruppen", rows.len()),
-            Self::Compare(_, rows) => ("Vergleich", rows.len()),
-            Self::Problems(ids) => ("Hinweise", ids.len()),
-            Self::SelectedProblems(ids) => ("Auswahl · Hinweise", ids.len()),
-            Self::SelectedGroups(rows) => ("Auswahl · Gruppen", rows.len()),
-            Self::SelectedChanges(_, rows) => ("Auswahl · Vergleich", rows.len()),
+            Self::All => (text("Entire scan", "Gesamter Scan"), index.nodes.len()),
+            Self::View(ids) => (text("View", "Ansicht"), ids.len()),
+            Self::Selection(ids) => (text("Selection", "Auswahl"), ids.len()),
+            Self::Groups(rows) => (text("Groups", "Gruppen"), rows.len()),
+            Self::Compare(_, rows) => (text("Comparison", "Vergleich"), rows.len()),
+            Self::Problems(ids) => (text("Issues", "Hinweise"), ids.len()),
+            Self::SelectedProblems(ids) => {
+                (text("Selection · Issues", "Auswahl · Hinweise"), ids.len())
+            }
+            Self::SelectedGroups(rows) => {
+                (text("Selection · Groups", "Auswahl · Gruppen"), rows.len())
+            }
+            Self::SelectedChanges(_, rows) => (
+                text("Selection · Comparison", "Auswahl · Vergleich"),
+                rows.len(),
+            ),
         }
     }
 }
@@ -136,9 +155,10 @@ fn num<T: Into<i128>>(value: Option<T>) -> Cell<'static> {
 
 /// A single schema feeds the JSON keys, the CSV header and the CSV values.
 fn fields(out: &mut String, format: Format, header: bool, cells: &[(&str, Cell<'_>)]) {
+    let separator = format.separator();
     for (i, (key, value)) in cells.iter().enumerate() {
         if i > 0 {
-            out.push(if format == Format::Csv { ';' } else { ',' });
+            out.push(separator);
         }
         if header {
             out.push_str(key);
@@ -176,7 +196,7 @@ struct Row<'a> {
     files: Option<u32>,
     referral: bool,
     incomplete: bool,
-    message: &'a str,
+    message: Cow<'a, str>,
     change: &'a str,
     before: Option<u64>,
     now: Option<u64>,
@@ -184,10 +204,12 @@ struct Row<'a> {
 }
 
 fn read_node(index: &Index, id: u32) -> io::Result<&Node> {
-    index
-        .nodes
-        .get(id as usize)
-        .ok_or_else(|| invalid("Eintrag nicht mehr verfügbar"))
+    index.nodes.get(id as usize).ok_or_else(|| {
+        invalid(text(
+            "Entry no longer available",
+            "Eintrag nicht mehr verfügbar",
+        ))
+    })
 }
 
 fn amount(n: &Node, metric: Metric) -> Option<u64> {
@@ -196,7 +218,7 @@ fn amount(n: &Node, metric: Metric) -> Option<u64> {
 
 fn alias(n: &Node, id: u32) -> String {
     if id == 0 {
-        "Bereich".into()
+        text("Root", "Bereich").into()
     } else {
         format!("{}{id}", if n.is_dir() { 'D' } else { 'F' })
     }
@@ -206,7 +228,11 @@ impl<'a> Row<'a> {
     fn item(index: &'a Index, id: u32, metric: Metric, anonymous: bool) -> io::Result<Self> {
         let n = read_node(index, id)?;
         let mut row = Self {
-            kind: if n.is_dir() { "Ordner" } else { "Datei" },
+            kind: if n.is_dir() {
+                text("Folder", "Ordner")
+            } else {
+                text("File", "Datei")
+            },
             node: Some(n),
             bytes: amount(n, metric),
             files: Some(n.files),
@@ -250,26 +276,28 @@ impl<'a> Row<'a> {
                 Self::item(index, ids[i], metric, anonymous)
             }
             Scope::Problems(ids) | Scope::SelectedProblems(ids) => {
-                let p = index
-                    .problems
-                    .get(ids[i] as usize)
-                    .ok_or_else(|| invalid("Hinweis nicht mehr verfügbar"))?;
+                let p = index.problems.get(ids[i] as usize).ok_or_else(|| {
+                    invalid(text(
+                        "Issue no longer available",
+                        "Hinweis nicht mehr verfügbar",
+                    ))
+                })?;
                 let mut row = Self::item(index, p.node, metric, anonymous)?;
                 row.message = if anonymous {
-                    "Hinweis ausgeblendet"
+                    text("Issue hidden", "Hinweis ausgeblendet").into()
                 } else {
-                    &p.message
+                    diagnostic(&p.message)
                 };
                 Ok(row)
             }
             Scope::Groups(rows) | Scope::SelectedGroups(rows) => {
                 let g = &rows[i];
                 Ok(Self {
-                    kind: "Gruppe",
+                    kind: text("Group", "Gruppe"),
                     name: if anonymous {
-                        format!("Gruppe {}", i + 1)
+                        format!("{} {}", text("Group", "Gruppe"), i + 1)
                     } else {
-                        g.title.clone()
+                        group_label(&g.title).to_owned()
                     },
                     bytes: Some(g.bytes),
                     files: Some(g.count),
@@ -284,11 +312,14 @@ impl<'a> Row<'a> {
                 } else if let Some(id) = c.before {
                     let mut row = Self::item(old, id, metric, anonymous)?;
                     if anonymous {
-                        row.path.insert_str(0, "Alt\\");
+                        row.path.insert_str(0, text("Previous\\", "Alt\\"));
                     }
                     row
                 } else {
-                    return Err(invalid("Ungültige Vergleichszeile"));
+                    return Err(invalid(text(
+                        "Invalid comparison row",
+                        "Ungültige Vergleichszeile",
+                    )));
                 };
                 row.before = c
                     .before
@@ -317,41 +348,44 @@ impl<'a> Row<'a> {
             format,
             header,
             &[
-                ("Art", Text(self.kind)),
+                (text("Kind", "Art"), Text(self.kind)),
                 ("Name", Text(&self.name)),
-                ("Pfad", Text(&self.path)),
-                ("PfadUTF16Hex", Text(&self.utf16)),
+                (text("Path", "Pfad"), Text(&self.path)),
+                (text("PathUTF16Hex", "PfadUTF16Hex"), Text(&self.utf16)),
                 ("Bytes", num(self.bytes)),
                 (
-                    "LogischBytes",
+                    text("LogicalBytes", "LogischBytes"),
                     num(n.and_then(|n| amount(n, Metric::Logical))),
                 ),
                 (
-                    "BelegtBytes",
+                    text("AllocatedBytes", "BelegtBytes"),
                     num(n.and_then(|n| amount(n, Metric::Allocated))),
                 ),
                 (
-                    "EindeutigBytes",
+                    text("UniqueBytes", "EindeutigBytes"),
                     num(n.and_then(|n| amount(n, Metric::Unique))),
                 ),
                 (
-                    "DavonADSBytes",
+                    text("ADSBytes", "DavonADSBytes"),
                     num(n
                         .filter(|n| n.ads_known() && n.known(Metric::Allocated))
                         .map(|n| n.ads)),
                 ),
-                ("Dateien", num(self.files)),
-                ("Ordner", num(n.map(|n| n.dirs))),
-                ("Attribute", num(n.map(|n| n.attr))),
-                ("GeaendertUTC", Text(&modified)),
+                (text("Files", "Dateien"), num(self.files)),
+                (text("Folders", "Ordner"), num(n.map(|n| n.dirs))),
+                (text("Attributes", "Attribute"), num(n.map(|n| n.attr))),
+                (text("ModifiedUTC", "GeaendertUTC"), Text(&modified)),
                 ("Links", num(n.map(|n| n.links).filter(|v| *v != 0))),
-                ("Verweis", Bool(self.referral)),
-                ("Uebersprungen", Bool(n.is_some_and(Node::skipped))),
-                ("Unvollstaendig", Bool(self.incomplete)),
-                ("Hinweis", Text(self.message)),
-                ("Aenderung", Text(self.change)),
-                ("VorherBytes", num(self.before)),
-                ("JetztBytes", num(self.now)),
+                (text("Reference", "Verweis"), Bool(self.referral)),
+                (
+                    text("Skipped", "Uebersprungen"),
+                    Bool(n.is_some_and(Node::skipped)),
+                ),
+                (text("Incomplete", "Unvollstaendig"), Bool(self.incomplete)),
+                (text("Issue", "Hinweis"), Text(&self.message)),
+                (text("Change", "Aenderung"), Text(self.change)),
+                (text("BeforeBytes", "VorherBytes"), num(self.before)),
+                (text("NowBytes", "JetztBytes"), num(self.now)),
                 ("DeltaBytes", num(self.delta)),
             ],
         );
@@ -370,7 +404,7 @@ fn render(
     use Cell::{Bool, Text};
     let (label, count) = scope.describe(index);
     let source = if anonymous {
-        "Bereich".into()
+        text("Root", "Bereich").into()
     } else {
         index.root.to_string_lossy()
     };
@@ -382,28 +416,38 @@ fn render(
         _ => (String::new(), String::new()),
     };
     let meta = [
-        ("Umfang", Text(label)),
-        ("Zeilen", num(Some(count as u64))),
+        (text("Scope", "Umfang"), Text(label)),
+        (text("Rows", "Zeilen"), num(Some(count as u64))),
         (
-            "Methode",
-            Text(
+            text("Method", "Methode"),
+            Text(text(
+                "Standard · logical size of the main stream, allocation including ADS, unique by file ID and volume",
                 "Standard · Hauptstrom logisch, Zuordnung inkl. ADS, eindeutig je Datei-ID und Volume",
-            ),
+            )),
         ),
-        ("Metrik", Text(metric.label())),
-        ("Wurzel", Text(&source)),
-        ("BeginnUTC", Text(&start)),
-        ("EndeUTC", Text(&end)),
-        ("ReferenzBeginnUTC", Text(&old_start)),
-        ("ReferenzEndeUTC", Text(&old_end)),
-        ("Erhoeht", Bool(index.elevated)),
-        ("Abgebrochen", Bool(index.cancelled)),
+        (text("Metric", "Metrik"), Text(metric.label())),
+        (text("Root", "Wurzel"), Text(&source)),
+        (text("StartUTC", "BeginnUTC"), Text(&start)),
+        (text("EndUTC", "EndeUTC"), Text(&end)),
         (
-            "ScanUnvollstaendig",
+            text("BaselineStartUTC", "ReferenzBeginnUTC"),
+            Text(&old_start),
+        ),
+        (text("BaselineEndUTC", "ReferenzEndeUTC"), Text(&old_end)),
+        (text("Elevated", "Erhoeht"), Bool(index.elevated)),
+        (text("Cancelled", "Abgebrochen"), Bool(index.cancelled)),
+        (
+            text("ScanIncomplete", "ScanUnvollstaendig"),
             Bool(index.node(0).incomplete() || index.ended == 0),
         ),
-        ("HinweiseGesamt", num(Some(index.problems.len() as u64))),
-        ("PfadeAnonymisiert", Bool(anonymous)),
+        (
+            text("TotalIssues", "HinweiseGesamt"),
+            num(Some(index.problems.len() as u64)),
+        ),
+        (
+            text("PathsAnonymized", "PfadeAnonymisiert"),
+            Bool(anonymous),
+        ),
     ];
     let mut prefix = String::new();
     let mut line = String::with_capacity(1024);
@@ -411,15 +455,15 @@ fn render(
         Format::Csv => {
             line.push('\u{feff}');
             fields(&mut line, format, true, &meta);
-            line.push(';');
+            line.push(format.separator());
             Row::default().render(&mut line, format, true);
             line.push_str("\r\n");
             fields(&mut prefix, format, false, &meta);
-            prefix.push(';');
+            prefix.push(format.separator());
             if count == 0 {
                 line.push_str(&prefix);
                 Row {
-                    kind: "Leere Ansicht",
+                    kind: text("Empty view", "Leere Ansicht"),
                     ..Row::default()
                 }
                 .render(&mut line, format, false);
@@ -429,7 +473,7 @@ fn render(
         Format::Json => {
             line.push('{');
             fields(&mut line, format, false, &meta);
-            line.push_str(",\"Eintraege\":[");
+            line.push_str(text(",\"Entries\":[", ",\"Eintraege\":["));
         }
     }
     out.write_all(line.as_bytes())?;
@@ -451,8 +495,9 @@ fn render(
     Ok(())
 }
 
-/// Exportiert die übergebene Reihenfolge, ohne den Datenträger neu zu lesen.
-/// Bei Anonymisierung bleiben Messwerte und Struktur für Support erhalten.
+/// Export rows in the supplied order without rereading the data source.
+/// Anonymous output retains measurements and structure. CSV uses a comma in
+/// English and a semicolon in German. Both formats localize their field names.
 pub fn export(
     path: &Path,
     index: &Index,
@@ -462,6 +507,7 @@ pub fn export(
     metric: Metric,
     cancel: &AtomicBool,
 ) -> io::Result<()> {
+    // The writer's locale is thread-local and stable for this whole stream.
     write_new(path, cancel, |out| {
         let mut buf = BufWriter::with_capacity(super::BUFFER, out);
         render(&mut buf, index, scope, format, anonymous, metric, cancel)?;

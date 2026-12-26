@@ -1,16 +1,17 @@
 //! Ausschließlich synthetische, deterministische GUI-Testdaten.
 //! Kein Pfad aus den Indexeinträgen wird im Dateisystem aufgerufen.
-use std::io;
-use std::os::windows::fs::MetadataExt;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use tiefgang::{
+use rustytree::{
     archive::{self, ChangeKind},
     fs::{Entry, Volume},
+    i18n::Language,
     lens,
     model::{Identity, Index, Metric},
     query::{self, Column, Mode, View},
 };
+use std::io;
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 const KIB: u64 = 1 << 10;
 const MIB: u64 = 1 << 20;
@@ -80,8 +81,12 @@ fn item(name: &str, key: u64, bytes: u64, folder: bool) -> Entry {
     }
 }
 
-fn base(new: bool, large: bool) -> Index {
-    let mut i = Index::new(r"T:\Archiv".into());
+fn base(new: bool, large: bool, language: Language) -> Index {
+    let (root, label) = match language {
+        Language::English => (r"T:\Archive", "Archive · Demo"),
+        Language::German => (r"T:\Archiv", "Archiv · Labor"),
+    };
+    let mut i = Index::new(root.into());
     i.set_root(item("", 1, 0, true));
     i.ended = if new { SECOND } else { FIRST };
     i.started = i.ended - if large { 8 * SEC } else { SEC / 2 };
@@ -92,7 +97,7 @@ fn base(new: bool, large: bool) -> Index {
     };
     i.volume = Some(Volume {
         root: r"T:\".into(),
-        label: "Archiv · Labor".into(),
+        label: label.into(),
         fs: "NTFS".into(),
         total,
         free,
@@ -142,19 +147,25 @@ fn batch(i: &mut Index, parent: u32, name: &str, prefix: &str, ext: &str, mib: u
     id
 }
 
-fn demo(new: bool) -> Index {
-    let mut i = base(new, false);
+fn demo(new: bool, language: Language) -> Index {
+    // Fixture names are generated explicitly, independent of the UI language.
+    // Both sets share the exact same identities, dates, structure and sizes.
+    let name = |en: &'static str, de: &'static str| match language {
+        Language::English => en,
+        Language::German => de,
+    };
+    let mut i = base(new, false, language);
     i.reserve(24_000, 650_000).unwrap();
-    let users = folder(&mut i, 0, "Benutzer");
+    let users = folder(&mut i, 0, name("Users", "Benutzer"));
     let ben = folder(&mut i, users, "Ben");
-    let projects = folder(&mut i, ben, "Projekte");
-    let quay = folder(&mut i, projects, "Nordkai");
-    let survey = folder(&mut i, quay, "Vermessung");
+    let projects = folder(&mut i, ben, name("Projects", "Projekte"));
+    let quay = folder(&mut i, projects, name("North Quay", "Nordkai"));
+    let survey = folder(&mut i, quay, name("Survey", "Vermessung"));
     batch(
         &mut i,
         survey,
-        "Orthofotos",
-        "Kachel Nordufer",
+        name("Orthophotos", "Orthofotos"),
+        name("North Shore tile", "Kachel Nordufer"),
         "tif",
         14 * 1024,
         8192,
@@ -162,8 +173,8 @@ fn demo(new: bool) -> Index {
     batch(
         &mut i,
         survey,
-        "Punktwolken",
-        "Messbereich",
+        name("Point clouds", "Punktwolken"),
+        name("Survey area", "Messbereich"),
         "laz",
         6 * 1024,
         24,
@@ -171,23 +182,29 @@ fn demo(new: bool) -> Index {
     batch(
         &mut i,
         quay,
-        "Planunterlagen",
-        "Bauabschnitt",
+        name("Drawings", "Planunterlagen"),
+        name("Phase", "Bauabschnitt"),
         "dwg",
         6 * 1024,
         84,
     );
-    let release = folder(&mut i, quay, "Freigaben");
+    let release = folder(&mut i, quay, name("Approvals", "Freigaben"));
     let a = file(
         &mut i,
         release,
-        "Bauabschnitt Nord – Freigabe mit Prüfvermerken.pdf",
+        name(
+            "North section – Approval with review notes.pdf",
+            "Bauabschnitt Nord – Freigabe mit Prüfvermerken.pdf",
+        ),
         if new { 510 * MIB } else { 260 * MIB },
     );
     let b = file(
         &mut i,
         release,
-        "Projektstand für die Bauleitung.pptx",
+        name(
+            "Progress update for the site team.pptx",
+            "Projektstand für die Bauleitung.pptx",
+        ),
         if new { 58 * MIB } else { 98 * MIB },
     );
     if new {
@@ -197,7 +214,7 @@ fn demo(new: bool) -> Index {
     series(
         &mut i,
         release,
-        "Prüfprotokoll",
+        name("Inspection report", "Prüfprotokoll"),
         "pdf",
         (3 * 1024 - 358) * MIB,
         89,
@@ -205,8 +222,8 @@ fn demo(new: bool) -> Index {
     batch(
         &mut i,
         projects,
-        "Fährterminal",
-        "Detailzeichnung",
+        name("Ferry Terminal", "Fährterminal"),
+        name("Detail drawing", "Detailzeichnung"),
         "dwg",
         10 * 1024,
         190,
@@ -214,81 +231,207 @@ fn demo(new: bool) -> Index {
     batch(
         &mut i,
         projects,
-        "Stadtgarten",
-        "Übersichtsplan",
+        name("City Gardens", "Stadtgarten"),
+        name("Site plan", "Übersichtsplan"),
         "pdf",
         5 * 1024,
         340,
     );
 
-    batch(&mut i, ben, "Bilder", "Aufnahme", "jpg", 21 * 1024, 1400);
-    batch(&mut i, ben, "Videos", "Begehung", "mp4", 16 * 1024, 19);
+    batch(
+        &mut i,
+        ben,
+        name("Pictures", "Bilder"),
+        name("Photo", "Aufnahme"),
+        "jpg",
+        21 * 1024,
+        1400,
+    );
+    batch(
+        &mut i,
+        ben,
+        "Videos",
+        name("Site visit", "Begehung"),
+        "mp4",
+        16 * 1024,
+        19,
+    );
     let downloads = folder(&mut i, ben, "Downloads");
     file(
         &mut i,
         downloads,
-        "Werkzeugpaket – Offline-Installation.iso",
+        name(
+            "Toolkit – Offline installer.iso",
+            "Werkzeugpaket – Offline-Installation.iso",
+        ),
         8 * GIB,
     );
-    series(&mut i, downloads, "Lieferung", "zip", 3 * GIB, 36);
+    series(
+        &mut i,
+        downloads,
+        name("Delivery", "Lieferung"),
+        "zip",
+        3 * GIB,
+        36,
+    );
     batch(
         &mut i,
         ben,
-        "Dokumente",
-        "Bautagebuch",
+        name("Documents", "Dokumente"),
+        name("Site diary", "Bautagebuch"),
         "pdf",
         8 * 1024,
         325,
     );
-    let vm = folder(&mut i, ben, "Virtuelle Maschinen");
-    file(&mut i, vm, "Testsystem.vhdx", 6 * GIB);
-    let mail = folder(&mut i, ben, "Postfächer");
-    file(&mut i, mail, "Projekte.pst", 3 * GIB);
-    file(&mut i, mail, "Lieferanten.pst", 2 * GIB);
+    let vm = folder(&mut i, ben, name("Virtual Machines", "Virtuelle Maschinen"));
+    file(
+        &mut i,
+        vm,
+        name("Test machine.vhdx", "Testsystem.vhdx"),
+        6 * GIB,
+    );
+    let mail = folder(&mut i, ben, name("Mailboxes", "Postfächer"));
+    file(&mut i, mail, name("Projects.pst", "Projekte.pst"), 3 * GIB);
+    file(
+        &mut i,
+        mail,
+        name("Suppliers.pst", "Lieferanten.pst"),
+        2 * GIB,
+    );
     batch(&mut i, ben, "Audio", "Interview", "flac", 3 * 1024, 180);
-    batch(&mut i, ben, "Desktop", "Vorentwurf", "skp", 2 * 1024, 23);
-    batch(&mut i, ben, "Karten", "Küstenabschnitt", "gpkg", 1536, 64);
-    batch(&mut i, ben, "Besprechungen", "Jour fixe", "pptx", 1024, 82);
-    batch(&mut i, ben, "Vorlagen", "Briefbogen", "dotx", 768, 410);
-    batch(&mut i, ben, "Entwürfe", "Arbeitsstand", "odt", 512, 191);
-    batch(&mut i, ben, "Notizen", "Gesprächsnotiz", "docx", 256, 390);
-    folder(&mut i, ben, "Eingang");
+    batch(
+        &mut i,
+        ben,
+        "Desktop",
+        name("Concept sketch", "Vorentwurf"),
+        "skp",
+        2 * 1024,
+        23,
+    );
+    batch(
+        &mut i,
+        ben,
+        name("Maps", "Karten"),
+        name("Coastline", "Küstenabschnitt"),
+        "gpkg",
+        1536,
+        64,
+    );
+    batch(
+        &mut i,
+        ben,
+        name("Meetings", "Besprechungen"),
+        name("Weekly meeting", "Jour fixe"),
+        "pptx",
+        1024,
+        82,
+    );
+    batch(
+        &mut i,
+        ben,
+        name("Templates", "Vorlagen"),
+        name("Letterhead", "Briefbogen"),
+        "dotx",
+        768,
+        410,
+    );
+    batch(
+        &mut i,
+        ben,
+        name("Drafts", "Entwürfe"),
+        name("Working copy", "Arbeitsstand"),
+        "odt",
+        512,
+        191,
+    );
+    batch(
+        &mut i,
+        ben,
+        name("Notes", "Notizen"),
+        name("Meeting notes", "Gesprächsnotiz"),
+        "docx",
+        256,
+        390,
+    );
+    folder(&mut i, ben, name("Inbox", "Eingang"));
 
     batch(
         &mut i,
         users,
         "Marie",
-        "Rohaufnahme",
+        name("Raw photo", "Rohaufnahme"),
         "dng",
         64 * 1024,
         1832,
     );
-    batch(&mut i, users, "Sophie", "Rundgang", "mov", 32 * 1024, 81);
     batch(
         &mut i,
         users,
-        "Öffentlich",
-        "Projektarchiv",
+        "Sophie",
+        name("Walkthrough", "Rundgang"),
+        "mov",
+        32 * 1024,
+        81,
+    );
+    batch(
+        &mut i,
+        users,
+        name("Public", "Öffentlich"),
+        name("Project archive", "Projektarchiv"),
         "zip",
         18 * 1024,
         27,
     );
-    batch(&mut i, users, "Gast", "Zeichnung", "pdf", 6 * 1024, 147);
-    let backup = folder(&mut i, 0, "Sicherungen");
+    batch(
+        &mut i,
+        users,
+        name("Guest", "Gast"),
+        name("Drawing", "Zeichnung"),
+        "pdf",
+        6 * 1024,
+        147,
+    );
+    let backup = folder(&mut i, 0, name("Backups", "Sicherungen"));
     file(
         &mut i,
         backup,
-        "Büro Nord – Systemabbild Dezember.vhdx",
+        name(
+            "North office – December system image.vhdx",
+            "Büro Nord – Systemabbild Dezember.vhdx",
+        ),
         54 * GIB,
     );
-    series(&mut i, backup, "Monatssicherung", "7z", 14 * GIB, 12);
-    batch(&mut i, 0, "Projekte", "Geländemodell", "rvt", 36 * 1024, 40);
-    batch(&mut i, 0, "Medien", "Drohnenflug", "mp4", 20 * 1024, 47);
+    series(
+        &mut i,
+        backup,
+        name("Monthly backup", "Monatssicherung"),
+        "7z",
+        14 * GIB,
+        12,
+    );
     batch(
         &mut i,
         0,
-        "Anwendungen",
-        "Installationspaket",
+        name("Projects", "Projekte"),
+        name("Terrain model", "Geländemodell"),
+        "rvt",
+        36 * 1024,
+        40,
+    );
+    batch(
+        &mut i,
+        0,
+        name("Media", "Medien"),
+        name("Drone footage", "Drohnenflug"),
+        "mp4",
+        20 * 1024,
+        47,
+    );
+    batch(
+        &mut i,
+        0,
+        name("Applications", "Anwendungen"),
+        name("Installer", "Installationspaket"),
         "msi",
         15 * 1024,
         65,
@@ -296,8 +439,8 @@ fn demo(new: bool) -> Index {
     batch(
         &mut i,
         0,
-        "Gemeinsame Dokumente",
-        "Leistungsbeschreibung",
+        name("Shared Documents", "Gemeinsame Dokumente"),
+        name("Scope of work", "Leistungsbeschreibung"),
         "docx",
         8 * 1024,
         852,
@@ -305,8 +448,8 @@ fn demo(new: bool) -> Index {
     batch(
         &mut i,
         0,
-        "Datenbanken",
-        "Messreihe",
+        name("Databases", "Datenbanken"),
+        name("Survey data", "Messreihe"),
         "sqlite",
         5 * 1024,
         20,
@@ -314,17 +457,33 @@ fn demo(new: bool) -> Index {
     batch(
         &mut i,
         0,
-        "Temporäre Dateien",
-        "Zwischenstand",
+        name("Temporary Files", "Temporäre Dateien"),
+        name("Autosave", "Zwischenstand"),
         "tmp",
         3 * 1024,
         476,
     );
-    batch(&mut i, 0, "Protokolle", "Protokoll", "log", 2 * 1024, 1080);
-    let import = folder(&mut i, 0, "Import");
+    batch(
+        &mut i,
+        0,
+        name("Logs", "Protokolle"),
+        name("Log", "Protokoll"),
+        "log",
+        2 * 1024,
+        1080,
+    );
+    let import = folder(&mut i, 0, name("Imports", "Import"));
     for (old, current, size) in [
-        ("Entwurf November.zip", "Entwurf Dezember.zip", 150),
-        ("Aufmaß November.dwg", "Aufmaß Dezember.dwg", 36),
+        (
+            name("November draft.zip", "Entwurf November.zip"),
+            name("December draft.zip", "Entwurf Dezember.zip"),
+            150,
+        ),
+        (
+            name("November survey.dwg", "Aufmaß November.dwg"),
+            name("December survey.dwg", "Aufmaß Dezember.dwg"),
+            36,
+        ),
     ] {
         let key = i.nodes.len() as u64 + 1 + u64::from(new) * 1_000_000;
         let mut e = item(if new { current } else { old }, key, size * MIB, false);
@@ -336,17 +495,41 @@ fn demo(new: bool) -> Index {
     series(
         &mut i,
         import,
-        "Lieferliste",
+        name("Packing list", "Lieferliste"),
         "xlsx",
         (1536 - 186) * MIB,
         120,
     );
-    batch(&mut i, 0, "Vorlagen", "Schaltplan", "svg", 768, 623);
-    batch(&mut i, 0, "Werkzeuge", "Konfiguration", "xml", 512, 484);
-    file(&mut i, 0, "Bestandsdaten.zip", 256 * MIB);
+    batch(
+        &mut i,
+        0,
+        name("Templates", "Vorlagen"),
+        name("Wiring diagram", "Schaltplan"),
+        "svg",
+        768,
+        623,
+    );
+    batch(
+        &mut i,
+        0,
+        name("Tools", "Werkzeuge"),
+        name("Configuration", "Konfiguration"),
+        "xml",
+        512,
+        484,
+    );
+    file(
+        &mut i,
+        0,
+        name("Inventory.zip", "Bestandsdaten.zip"),
+        256 * MIB,
+    );
 
     i.finish();
     assert!(i.problems.is_empty() && !i.node(0).incomplete());
+    assert_eq!(i.node(0).files, 17_955);
+    assert_eq!(i.node(0).dirs, 40);
+    assert_eq!(i.node(ben).files, 12_045);
     let diff = u64::from(new) * 210 * MIB;
     for metric in [Metric::Logical, Metric::Allocated, Metric::Unique] {
         assert_eq!(i.node(0).value(metric), 400 * GIB + diff);
@@ -368,15 +551,26 @@ fn demo(new: bool) -> Index {
             .iter()
             .map(|&id| i.title(id))
             .collect::<Vec<_>>(),
-        [
-            "Archiv",
-            "Benutzer",
-            "Ben",
-            "Projekte",
-            "Nordkai",
-            "Vermessung",
-            "Orthofotos"
-        ]
+        match language {
+            Language::English => [
+                "Archive",
+                "Users",
+                "Ben",
+                "Projects",
+                "North Quay",
+                "Survey",
+                "Orthophotos"
+            ],
+            Language::German => [
+                "Archiv",
+                "Benutzer",
+                "Ben",
+                "Projekte",
+                "Nordkai",
+                "Vermessung",
+                "Orthofotos"
+            ],
+        }
     );
     i
 }
@@ -462,10 +656,14 @@ fn write_once(path: &Path, index: &Index) -> io::Result<()> {
     }
 }
 
-fn make_demo(dst: &Path) -> io::Result<()> {
+fn make_demo(dst: &Path, language: Language) -> io::Result<()> {
+    let [before, after] = match language {
+        Language::English => ["Demo-en.tfg", "Demo-en-new.tfg"],
+        Language::German => ["Demo.tfg", "Demo-neu.tfg"],
+    };
     let mut loaded = Vec::new();
-    for (name, new) in [("Demo.tfg", false), ("Demo-neu.tfg", true)] {
-        let index = demo(new);
+    for (name, new) in [(before, false), (after, true)] {
+        let index = demo(new, language);
         let path = dst.join(name);
         write_once(&path, &index)?;
         let offline = archive::load(&path, &STOP)?;
@@ -580,7 +778,7 @@ fn large_entry(n: u64) -> Entry {
 }
 
 fn large_index() -> Index {
-    let mut i = base(true, true);
+    let mut i = base(true, true, Language::German);
     i.reserve(1_001_020, 21_000_000).unwrap();
     let mut n = 0;
     for name in GROUPS {
@@ -705,7 +903,7 @@ fn make_large(dst: &Path) -> io::Result<()> {
     if path.try_exists()? {
         eprintln!("Prüfe vorhandene Million.tfg ohne Überschreiben.");
     } else {
-        if tiefgang::fs::volume(dst)?.available < 512 * MIB {
+        if rustytree::fs::volume(dst)?.available < 512 * MIB {
             return Err(io::Error::other(
                 "Weniger als 512 MiB für die Laborprüfung verfügbar",
             ));
@@ -879,17 +1077,19 @@ fn extra_sort(dst: &Path) -> io::Result<()> {
 fn main() -> io::Result<()> {
     let target = directory()?;
     match std::env::args().nth(1).as_deref() {
-        Some("demo") => make_demo(&target),
+        Some("demo") => make_demo(&target, Language::German),
+        Some("demo-en") => make_demo(&target, Language::English),
         Some("million") => make_large(&target),
         Some("messen") => measure(&target),
         Some("sortieren") => extra_sort(&target),
         Some("alle") => {
-            make_demo(&target)?;
+            make_demo(&target, Language::German)?;
+            make_demo(&target, Language::English)?;
             make_large(&target)?;
             measure(&target)
         }
         _ => Err(io::Error::other(
-            "Aufruf mit demo, million, messen, sortieren oder alle",
+            "Aufruf mit demo, demo-en, million, messen, sortieren oder alle",
         )),
     }
 }
@@ -899,6 +1099,29 @@ mod tests {
     use super::*;
     #[test]
     fn lens_fixture_and_growth() {
-        validate_demo(&demo(false), &demo(true)).unwrap();
+        for language in [Language::German, Language::English] {
+            validate_demo(&demo(false, language), &demo(true, language)).unwrap();
+        }
+    }
+
+    #[test]
+    fn localized_demo_preserves_measurements() {
+        for new in [false, true] {
+            let de = demo(new, Language::German);
+            let en = demo(new, Language::English);
+            assert_eq!(en.root, Path::new(r"T:\Archive"));
+            assert_eq!(en.ended, de.ended);
+            assert_eq!(en.started, de.started);
+            assert_eq!(en.nodes.len(), de.nodes.len());
+            for (a, b) in en.nodes.iter().zip(&de.nodes) {
+                assert_eq!(a.id(), b.id());
+                assert_eq!(a.parent, b.parent);
+                assert_eq!(a.modified, b.modified);
+                assert_eq!(a.logical, b.logical);
+                assert_eq!(a.allocated, b.allocated);
+                assert_eq!(a.unique, b.unique);
+                assert_eq!(a.attr, b.attr);
+            }
+        }
     }
 }

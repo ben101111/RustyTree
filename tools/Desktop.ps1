@@ -1,7 +1,8 @@
 # Windows desktop test harness. Only sends commands to the instance it starts.
 param(
-    [string]$Exe='target\release\tiefgang.exe',
+    [string]$Exe='target\release\rustytree.exe',
     [string]$Source='',
+    [ValidateSet('en','de','')][string]$Language='',
     [string]$OutDir='qa\ui',
     [string]$Steps='shot=start',
     [int]$Width=1100,[int]$Height=710,
@@ -89,12 +90,12 @@ public class TestWindow {
     },IntPtr.Zero);
     return result;
  }
- public static IntPtr Find(int target){return FindTop(target,"TiefgangMainWindow");}
+ public static IntPtr Find(int target){return FindTop(target,"RustyTreeMainWindow");}
  public static IntPtr FindTop(int target,string clazz) {
    IntPtr result=IntPtr.Zero;
    EnumWindows((h,c)=>{ int pid; GetWindowThreadProcessId(h,out pid);
      if (pid==target) {var text=new StringBuilder(256);GetClassName(h,text,256);
-      if (text.ToString()==clazz && (clazz=="TiefgangMainWindow" || IsWindowVisible(h))){result=h;return false;}} return true;
+      if (text.ToString()==clazz && (clazz=="RustyTreeMainWindow" || IsWindowVisible(h))){result=h;return false;}} return true;
    }, IntPtr.Zero);
    return result;
  }
@@ -124,7 +125,10 @@ $null=New-Item $OutDir -ItemType Directory -Force
 $OutDir=(Resolve-Path -LiteralPath $OutDir).Path
 $old=[TestWindow]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $arg=@{}
-if ($Source){$arg.ArgumentList='"'+[IO.Path]::GetFullPath($Source)+'"'}
+$options=@()
+if ($Language){$options+="--lang=$Language"}
+if ($Source){$options+='"'+([IO.Path]::GetFullPath($Source) -replace '\\$','\\')+'"'}
+if ($options.Count){$arg.ArgumentList=$options}
 $clock=[Diagnostics.Stopwatch]::StartNew()
 if($FreshProfileDir) {
     $start=[Diagnostics.ProcessStartInfo]::new($Exe)
@@ -139,6 +143,7 @@ if($FreshProfileDir) {
     foreach($name in 'HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP'){
         $start.Environment[$name]=$FreshProfileDir
     }
+    if($Language){$start.ArgumentList.Add("--lang=$Language")}
     if($Source){$start.ArgumentList.Add([IO.Path]::GetFullPath($Source))}
     $proc=[Diagnostics.Process]::Start($start)
 } else {
@@ -228,7 +233,7 @@ try {
                 $dlg=Wait-OwnDialog
                 $buttonId=if($op -eq 'ok'){1}else{2}
                 $button=[TestWindow]::GetDlgItem($dlg,$buttonId)
-                if ($op -eq 'ok' -and [TestWindow]::Text($dlg) -eq 'Tiefgang') {
+                if ($op -eq 'ok' -and [TestWindow]::Text($dlg) -eq 'RustyTree') {
                     $button=[TestWindow]::FindChild($dlg,'Button',-1)
                     if ($button -ne [IntPtr]::Zero) {
                         # Windows 11 can assign IDCANCEL to the sole OK button.
@@ -236,7 +241,19 @@ try {
                     }
                 }
                 if ($button -eq [IntPtr]::Zero) {throw "missing $op button"}
-                $null=[TestWindow]::PostMessage($button,245,0,0)
+                if ([TestWindow]::Pid($button) -ne $proc.Id -or ![TestWindow]::IsWindowEnabled($button)) {
+                    throw "Button unavailable for $op"
+                }
+                # Address the actual button ID even when the information box
+                # has lost foreground activation between test steps.
+                if ($op -eq 'ok' -and [TestWindow]::Text($dlg) -eq 'RustyTree') {
+                    $id=[TestWindow]::GetDlgCtrlID($button)
+                    if ($id -notin 1,2 -or [TestWindow]::GetParent($button) -ne $dlg) {throw "unexpected OK button"}
+                    $sent=[TestWindow]::PostMessage($dlg,273,$id,$button)
+                } else {
+                    $sent=[TestWindow]::PostMessage($button,245,0,0)
+                }
+                if (!$sent) {throw "Failed to activate $op"}
                 $timeout=[Diagnostics.Stopwatch]::StartNew()
                 while([TestWindow]::IsWindowVisible($dlg)){
                     if ($timeout.Elapsed.TotalSeconds -gt 4){throw "Dialog not closed after $op"}

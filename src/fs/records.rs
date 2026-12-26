@@ -5,6 +5,7 @@ use super::{
     native::{File, bytes},
     source::simple_name,
 };
+use crate::diagnostics as diag;
 use std::io;
 use std::mem::offset_of;
 use windows_sys::Win32::Foundation::{
@@ -13,10 +14,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Storage::FileSystem::*;
 
 pub(super) fn malformed() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        "Ungültige Metadaten vom Dateisystem",
-    )
+    io::Error::new(io::ErrorKind::InvalidData, diag::MALFORMED)
 }
 
 pub(super) fn field<const N: usize>(data: &[u8], at: usize) -> io::Result<[u8; N]> {
@@ -178,9 +176,7 @@ fn ads(mut rest: &[u8], main: Option<(u64, u64)>) -> io::Result<u64> {
         }
         if n.len() == DATA.len() + 2 {
             if seen || main.is_some_and(|m| m != (size, allocation)) {
-                return Err(io::Error::other(
-                    "Hauptstrom während der Erfassung geändert",
-                ));
+                return Err(io::Error::other(diag::STREAM_CHANGED));
             }
             seen = true;
         } else {
@@ -211,11 +207,11 @@ pub(super) fn stream_bytes(
                 ) =>
             {
                 if buf.len() >= (16 << 20) / size_of::<u64>() {
-                    return Err(io::Error::other("Stromliste größer als 16 MiB"));
+                    return Err(io::Error::other(diag::STREAM_LIMIT));
                 }
                 let more = buf.len();
                 buf.try_reserve_exact(more)
-                    .map_err(|_| io::Error::other("Zu wenig Speicher für Stromliste"))?;
+                    .map_err(|_| io::Error::other(diag::STREAM_MEMORY))?;
                 buf.resize(more * 2, 0);
             }
             Err(e) => return Err(e),
