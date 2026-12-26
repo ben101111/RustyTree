@@ -5,12 +5,11 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_OPEN_NO_RECALL, FILE_OPEN_REPARSE_POINT,
-    FILE_SYNCHRONOUS_IO_NONALERT, NtOpenFile,
+    FILE_OPEN_NO_RECALL, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtOpenFile,
 };
 use windows_sys::Win32::Foundation::{
-    OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError, STATUS_REPARSE_POINT_ENCOUNTERED,
-    UNICODE_STRING,
+    OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
+    STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -35,7 +34,9 @@ impl NoMediaDialogs {
 impl Drop for NoMediaDialogs {
     fn drop(&mut self) {
         // SAFETY: !Send und !Sync, deshalb immer derselbe Thread.
-        unsafe { SetThreadErrorMode(self.0, null_mut()); }
+        unsafe {
+            SetThreadErrorMode(self.0, null_mut());
+        }
     }
 }
 
@@ -43,13 +44,13 @@ pub(super) struct File(OwnedHandle);
 
 /// Absolut mit NT-Präfix oder einzelner enumerierter Name relativ zum offenen
 /// Elternordner. Nur vorhandene Objekte öffnen, keine Nutzdaten anfordern.
-pub(super) fn open(
-    parent: Option<&File>,
-    name: &[u16],
-    list: bool,
-) -> io::Result<File> {
-    let len = u16::try_from(size_of_val(name))
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Pfad überschreitet das Windows-Limit"))?;
+pub(super) fn open(parent: Option<&File>, name: &[u16], list: bool) -> io::Result<File> {
+    let len = u16::try_from(size_of_val(name)).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Pfad überschreitet das Windows-Limit",
+        )
+    })?;
     let unicode = UNICODE_STRING {
         Length: len,
         MaximumLength: len,
@@ -60,7 +61,12 @@ pub(super) fn open(
         RootDirectory: parent.map_or(null_mut(), |p| p.0.as_raw_handle()),
         ObjectName: &unicode,
         // Respektiert bei relativen Namen auch Groß-/Kleinschreibung.
-        Attributes: OBJ_DONT_REPARSE | if parent.is_none() { OBJ_CASE_INSENSITIVE } else { 0 },
+        Attributes: OBJ_DONT_REPARSE
+            | if parent.is_none() {
+                OBJ_CASE_INSENSITIVE
+            } else {
+                0
+            },
         ..Default::default()
     };
     let mut raw = null_mut();
@@ -83,7 +89,9 @@ pub(super) fn open(
     }
     if status < 0 {
         // SAFETY: Reine Konvertierung des zurückgegebenen Statuswerts.
-        return Err(io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32));
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ));
     }
     // SAFETY: Exklusiver Besitz des von NtOpenFile erzeugten Handles.
     Ok(File(unsafe { OwnedHandle::from_raw_handle(raw) }))
@@ -98,10 +106,17 @@ macro_rules! info {
             // SAFETY: Lebendes Handle und exakt passender SDK-Ausgabepuffer.
             let ok = unsafe {
                 GetFileInformationByHandleEx(
-                    self.0.as_raw_handle(), $class, (&raw mut out).cast(), size_of::<$typ>() as u32
+                    self.0.as_raw_handle(),
+                    $class,
+                    (&raw mut out).cast(),
+                    size_of::<$typ>() as u32,
                 )
             };
-            if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(out) }
+            if ok == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(out)
+            }
         }
     };
 }
@@ -115,15 +130,22 @@ impl File {
     /// Variable Antwort mit 8-Byte-Ausrichtung. Längen und Offsets werden
     /// nochmals beim Dekodieren der Liste geprüft.
     pub fn query(&self, class: FILE_INFO_BY_HANDLE_CLASS, data: &mut [u64]) -> io::Result<()> {
-        let size = u32::try_from(size_of_val(data))
-            .map_err(|_| io::Error::other("Puffer zu groß"))?;
+        let size =
+            u32::try_from(size_of_val(data)).map_err(|_| io::Error::other("Puffer zu groß"))?;
         // SAFETY: Synchroner Schreibzugriff auf data, in Bytes begrenzt.
         let ok = unsafe {
             GetFileInformationByHandleEx(
-                self.0.as_raw_handle(), class, data.as_mut_ptr().cast(), size
+                self.0.as_raw_handle(),
+                class,
+                data.as_mut_ptr().cast(),
+                size,
             )
         };
-        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
     }
 
     pub fn named_streams(&self) -> Option<bool> {
@@ -131,10 +153,18 @@ impl File {
         // SAFETY: Gültiger DWORD-Ausgabepuffer, alle übrigen Ausgaben optional.
         let ok = unsafe {
             GetVolumeInformationByHandleW(
-                self.0.as_raw_handle(), null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0
+                self.0.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                null_mut(),
+                &mut flags,
+                null_mut(),
+                0,
             )
         };
-        (ok != 0).then_some(flags & windows_sys::Win32::System::SystemServices::FILE_NAMED_STREAMS != 0)
+        (ok != 0)
+            .then_some(flags & windows_sys::Win32::System::SystemServices::FILE_NAMED_STREAMS != 0)
     }
 
     pub fn reparse(&self) -> io::Result<Vec<u8>> {
@@ -144,11 +174,19 @@ impl File {
         // beschränkt. Kein OVERLAPPED, da das Handle synchron ist.
         let ok = unsafe {
             DeviceIoControl(
-                self.0.as_raw_handle(), FSCTL_GET_REPARSE_POINT, null(), 0,
-                data.as_mut_ptr().cast(), data.len() as u32, &mut n, null_mut()
+                self.0.as_raw_handle(),
+                FSCTL_GET_REPARSE_POINT,
+                null(),
+                0,
+                data.as_mut_ptr().cast(),
+                data.len() as u32,
+                &mut n,
+                null_mut(),
             )
         };
-        if ok == 0 { return Err(io::Error::last_os_error()); }
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
         data.truncate(n as usize);
         Ok(data)
     }
@@ -160,4 +198,3 @@ pub(super) fn bytes(words: &[u64]) -> &[u8] {
     // Länge und Lebensdauer des Bytefensters an dieselbe Allokation.
     unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), size_of_val(words)) }
 }
-

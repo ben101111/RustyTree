@@ -1,9 +1,13 @@
 use crate::model::Identity;
+mod links;
 mod native;
+mod records;
+mod scan;
 mod source;
+pub use scan::{enumerate, enumerate_checked, inspect, root_entry};
 #[cfg(test)]
 mod tests;
-pub use source::{drives,volume};
+pub use source::{drives, seek_penalty, volume};
 #[derive(Default, Debug, Clone)]
 pub struct Entry {
     pub name: Vec<u16>,
