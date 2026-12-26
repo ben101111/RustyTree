@@ -17,6 +17,7 @@ pub struct Panels {
     pub route: Vec<u32>,
     spots: Vec<(usize, RECT, Spot)>,
     cursor: Option<(usize, Spot)>,
+    keyboard: bool,
     selected: Option<u32>,
     tips: Vec<Vec<u16>>,
     tooltip: HWND,
@@ -56,15 +57,15 @@ impl Panels {
                     continue;
                 }
                 let name = match id {
-                    BACK => "Zurück · Alt+Links",
-                    FORWARD => "Vorwärts · Alt+Rechts",
-                    UP => "Eine Ebene höher · Alt+Oben",
-                    REFRESH => "Aktualisieren · F5",
-                    FIND => "Suchen · Strg+F",
-                    MENU => "Menü · F10",
-                    STATUS => "Scandetails",
-                    LENS_MODE => "Pfadlupe · kompakt, ausgeblendet oder vollständig",
-                    CAPTION => "Weitere Informationen",
+                    BACK => word::BACK_TIP,
+                    FORWARD => word::NEXT_TIP,
+                    UP => word::UP_TIP,
+                    REFRESH => word::REFRESH_TIP,
+                    FIND => word::FIND_TIP,
+                    MENU => word::MENU_TIP,
+                    STATUS => word::DETAILS,
+                    LENS_MODE => word::LENS_TIP,
+                    CAPTION => word::INFO_TIP,
                     _ => BUTTONS.iter().find(|x| x.0 == id).map_or("", |x| x.1),
                 };
                 s.tip(window, id, w, name, true);
@@ -96,6 +97,7 @@ impl Panels {
     }
     pub fn reset(&mut self) {
         self.cursor = None;
+        self.keyboard = false;
         self.hover_key = None;
         self.hot_row = None;
         self.selected = None;
@@ -119,6 +121,38 @@ unsafe extern "system" fn subclass(
     // are synchronous. All messages are forwarded to the common-control chain.
     unsafe {
         match msg {
+            WM_PAINT | WM_PRINTCLIENT if matches!(id, PATH | FILTER) => {
+                let result = DefSubclassProc(w, msg, wp, lp);
+                // Keep the native cue for accessibility. On dark backgrounds
+                // Windows draws it in the light theme's gray. Repaint just
+                // the empty control in our foreground colors, avoiding the caret.
+                if GetWindowTextLengthW(w) == 0 {
+                    access(|a| {
+                        if !a.skin.c.dark && !a.skin.c.hc {
+                            return;
+                        }
+                        let borrowed = msg == WM_PRINTCLIENT;
+                        let dc = if borrowed { wp as HDC } else { GetDC(w) };
+                        if !dc.is_null() {
+                            let mut bounds = rect(w);
+                            let draw = Paint(dc);
+                            bounds.left += a.px(2);
+                            draw.fill(bounds, a.skin.c.paper);
+                            draw.text(
+                                bounds,
+                                a.edit_hint(id),
+                                &a.skin.regular,
+                                a.skin.c.muted,
+                                DT_END_ELLIPSIS,
+                            );
+                            if !borrowed {
+                                ReleaseDC(w, dc);
+                            }
+                        }
+                    });
+                }
+                return result;
+            }
             WM_NOTIFY if id == LIST && lp != 0 => {
                 let hdr = &*(lp as *const NMHDR);
                 if hdr.code == NM_CUSTOMDRAW
@@ -146,7 +180,13 @@ unsafe extern "system" fn subclass(
                     dwHoverTime: 0,
                 };
                 TrackMouseEvent(&mut track);
-                access(|a| a.point(id, lp as i16 as i32, (lp >> 16) as i16 as i32));
+                access(|a| {
+                    if msg == WM_LBUTTONDOWN {
+                        a.panel.keyboard = false;
+                        a.panel.cursor = None;
+                    }
+                    a.point(id, lp as i16 as i32, (lp >> 16) as i16 as i32)
+                });
             }
             WM_MOUSELEAVE => {
                 access(|a| {
@@ -154,7 +194,7 @@ unsafe extern "system" fn subclass(
                         a.panel.hover = 0;
                         a.panel.hot_row = None;
                         a.panel.hover_key = None;
-                        if ask_focus() != w {
+                        if !a.panel.keyboard && ask_focus() != w {
                             a.panel.cursor = None;
                         }
                         invalidate(w);
@@ -178,6 +218,7 @@ unsafe extern "system" fn subclass(
                                 LENS | CRUMB | MAP_AREA
                             ) {
                                 a.panel.cursor = None;
+                                a.panel.keyboard = false;
                                 a.panel.hover_key = None;
                                 a.status();
                                 a.update_panels();
@@ -186,7 +227,7 @@ unsafe extern "system" fn subclass(
                                 && !a.scanning
                                 && ask_focus() != a.ctl(CRUMB)
                             {
-                                caption(a.ctl(CRUMB), &i.path(a.view.focus).to_string_lossy());
+                                native_caption(a.ctl(CRUMB), i.path(a.view.focus).as_os_str());
                             }
                         });
                     });
@@ -205,23 +246,46 @@ impl App {
     pub fn context_label(&self) -> Option<String> {
         let i = self.index.as_ref()?;
         let root = i.path(self.view.focus).display().to_string();
-        let s=match &self.view.mode{
-            Mode::Age=>"Letzte Änderung (UTC) · Alter bei Scanende".into(),
-            Mode::Types=>"Dateien nach Erweiterung · Anteile an der Dateisumme".into(),
-            Mode::Members(label,_)=>format!("Dateien  /  {label}"),
-            Mode::Direct=>"Direkt enthaltene Dateien".into(),
-            Mode::More(_)=>"Weitere · zusammengefasste Einträge".into(),
-            Mode::Links(_)=>"Bekannte Namen derselben Datei".into(),
-            Mode::Search=>format!("Suche in {root}    ·    {} Treffer    ·    {}{}",number(self.count() as u64),bytes(self.result.total,self.exact),if self.result.partial{" *"}else{""}),
-            Mode::Problems=>format!("Hinweise für {root}    ·    Doppelklick zeigt die Auswirkung"),
-            Mode::Changes if self.view.today=>format!("Alle aktuellen Dateien    ·    auch bei unveränderter Größe    ·    {} Treffer",number(self.count() as u64)),
-            Mode::Changes=>format!("{}   →   {}   UTC     ·     Aktuell minus vorher    ·    {} Änderungen",
-                date(self.comparison.as_ref()?.ended),date(i.ended),self.count()),
-            Mode::Map=>"Fläche nach aktiver Größe    ·    Klick markiert    ·    Erneut klicken oder Enter öffnet    ·    Alt+Oben zoomt heraus".into(),
-            _ if self.panel.route.len()>1 && self.panel.route.last()==Some(&self.view.focus)=>{
-                format!("Größter Zweig   ·   {}",self.panel.route.iter().map(|&id|i.title(id)).collect::<Vec<_>>().join("  ›  "))
+        let s = match &self.view.mode {
+            Mode::Age => word::AGE_CAPTION.into(),
+            Mode::Types => word::TYPE_CAPTION.into(),
+            Mode::Members(label, _) => format!(template!(MEMBERS_CAPTION), label),
+            Mode::Direct => word::DIRECT_CAPTION.into(),
+            Mode::More(_) => word::MORE_CAPTION.into(),
+            Mode::Links(_) => word::LINKS_CAPTION.into(),
+            Mode::Search => format!(
+                template!(SEARCH_CAPTION),
+                root,
+                number(self.count() as u64),
+                bytes(self.result.total, self.exact),
+                if self.result.partial { " *" } else { "" }
+            ),
+            Mode::Problems => format!(template!(PROBLEMS_CAPTION), root),
+            Mode::Changes if self.view.today => {
+                format!(template!(TODAY_CAPTION), number(self.count() as u64))
             }
-            _=>return None,
+            Mode::Changes => format!(
+                template!(CHANGE_CAPTION),
+                date(self.comparison.as_ref()?.ended),
+                date(i.ended),
+                change_count(self.count())
+            ),
+            Mode::Map if rect(self.window).right < self.px(680) => word::MAP_SHORT.into(),
+            Mode::Map => word::MAP_CAPTION.into(),
+            _ if self.panel.route.len() > 1
+                && self.panel.route.last() == Some(&self.view.focus) =>
+            {
+                format!(
+                    template!(FOLLOW_CAPTION),
+                    self.panel
+                        .route
+                        .iter()
+                        .map(|&id| i.title(id))
+                        .collect::<Vec<_>>()
+                        .join("  ›  ")
+                )
+            }
+            _ => return None,
         };
         Some(s)
     }
@@ -229,6 +293,7 @@ impl App {
         if self.scanning || self.home {
             return;
         }
+        enable(self.ctl(EXPLORE), self.first_key().is_some());
         let Some(index) = self.index.as_deref() else {
             return;
         };
@@ -245,7 +310,7 @@ impl App {
             .filter(|_| self.view.mode.individual())
             .map(|r| r.key);
         let name = format!(
-            "Pfadlupe · {} · {} am Scan · F6 und Pfeiltasten",
+            template!(LENS_LABEL),
             index.title(self.view.focus),
             share(
                 index.node(self.view.focus).value(self.view.metric),
@@ -360,10 +425,18 @@ impl App {
         let c = s.c;
         let edge = self.px(12);
         let left = (r.right / 5).min(self.px(200));
-        let end = r.right
-            - self
-                .px(if self.exact { 229 } else { 178 })
-                .min(r.right * 2 / 5);
+        let value_width = if self.exact {
+            self.result
+                .lens
+                .iter()
+                .map(|level| d.width(&bytes(level.total, true), &s.strong))
+                .max()
+                .unwrap_or_default()
+                + self.px(98)
+        } else {
+            self.px(178)
+        };
+        let end = r.right - value_width.min((r.right - left - self.px(62)).max(0));
         let total = index.node(0).value(self.view.metric);
         self.panel.spots.retain(|(id, _, _)| *id != LENS);
         let start = if self.panel.lens == 0 && r.bottom >= self.px(56) {
@@ -400,11 +473,11 @@ impl App {
             d.fill(bar, c.band);
             if level.total == 0 {
                 let desc = if index.node(level.dir).incomplete() {
-                    "Unbekannt oder unvollständig"
+                    word::UNCLEAR
                 } else if level.segments.is_empty() {
-                    "Leerer Ordner"
+                    word::EMPTY_FOLDER
                 } else {
-                    "Keine Belegung in dieser Metrik"
+                    word::ZERO_FOLDER
                 };
                 d.text(inset(bar, 4, 0), desc, &s.regular, c.muted, DT_END_ELLIPSIS);
             }
@@ -515,13 +588,7 @@ impl App {
         let w = (r.right - 2 * edge).max(0);
         let h = (r.bottom - self.px(2)).max(0);
         if self.result.tiles.is_empty() {
-            d.text(
-                r,
-                "Keine darstellbaren Flächen",
-                &s.regular,
-                c.muted,
-                DT_CENTER,
-            );
+            d.text(r, word::EMPTY_MAP, &s.regular, c.muted, DT_CENTER);
         }
         for (j, tile) in self.result.tiles.iter().enumerate() {
             let b = RECT {
@@ -589,14 +656,14 @@ impl App {
     }
     fn describe_spot(&self, spot: Spot) -> String {
         let Some(i) = self.index.as_deref() else {
-            return "Scanpfad".into();
+            return word::ROOT.into();
         };
         let (dir, seg) = match spot {
-            Spot::Older => return "Übergeordnete Ordner anzeigen".into(),
-            Spot::Edit => return "Pfad eingeben · Strg+L".into(),
+            Spot::Older => return word::PARENTS.into(),
+            Spot::Edit => return word::PATH_TIP.into(),
             Spot::Dir(id) => {
                 return format!(
-                    "{} · {} des Scans",
+                    template!(SCAN_SHARE),
                     i.path(id).display(),
                     share(
                         i.node(id).value(self.view.metric),
@@ -622,7 +689,7 @@ impl App {
             format!("{} · {}", i.path(dir).display(), seg.label(i))
         };
         format!(
-            "{} · {}{} · {} von „{}“ · {} des Scans",
+            template!(SEGMENT_TIP),
             path,
             bytes(seg.value, true),
             if seg.partial { " *" } else { "" },
@@ -635,7 +702,10 @@ impl App {
         if !keyboard && self.panel.selected(id, spot) {
             return;
         }
-        self.panel.cursor = Some((id, spot));
+        if keyboard || !self.panel.keyboard {
+            self.panel.cursor = Some((id, spot));
+            self.panel.keyboard = keyboard;
+        }
         let text = self.describe_spot(spot);
         self.panel.tip(self.window, id, self.ctl(id), &text, false);
         self.panel.hover_key = match spot {
@@ -649,6 +719,11 @@ impl App {
             _ => None,
         };
         if keyboard {
+            if let Spot::Tile(_) = spot
+                && let Some(key) = self.panel.hover_key
+            {
+                self.select_tile(key);
+            }
             caption(self.ctl(id), &text);
             caption(self.ctl(STATUS), &text);
             invalidate(self.ctl(STATUS));
@@ -705,7 +780,7 @@ impl App {
                 .copied()
             {
                 self.set_spot(id, s, false)
-            } else {
+            } else if !self.panel.keyboard {
                 self.panel.cursor = None;
                 self.panel.hover_key = None;
             }
@@ -773,17 +848,23 @@ impl App {
             }
         }
     }
+    fn select_tile(&mut self, id: u32) -> bool {
+        if self.panel.selected == Some(id) {
+            return false;
+        }
+        let Some(row) = self.result.rows.iter().position(|r| r.key == id) else {
+            return false;
+        };
+        self.clear();
+        self.select(row, true);
+        send(self.list(), LVM_ENSUREVISIBLE, row, 0);
+        self.update_panels();
+        true
+    }
     fn enter_segment(&mut self, dir: u32, target: Target, map: bool) {
         match target {
             Target::Item(id) => {
-                if map
-                    && self.panel.selected != Some(id)
-                    && let Some(row) = self.result.rows.iter().position(|r| r.key == id)
-                {
-                    self.clear();
-                    self.select(row, true);
-                    send(self.list(), LVM_ENSUREVISIBLE, row, 0);
-                    self.update_panels();
+                if map && self.select_tile(id) {
                     if let Some((_, spot)) = self.panel.cursor {
                         caption(self.ctl(STATUS), &self.describe_spot(spot));
                     }

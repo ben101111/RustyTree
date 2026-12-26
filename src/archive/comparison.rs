@@ -21,14 +21,14 @@ pub enum ChangeKind {
 impl ChangeKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::New => "Neu",
-            Self::Removed => "Pfad entfernt",
-            Self::Grew => "Gewachsen",
-            Self::Shrank => "Geschrumpft",
-            Self::Reassigned => "Link neu zugeordnet",
-            Self::Replaced => "Ersetzt",
-            Self::SameSize => "Gleich groß",
-            Self::Unknown => "Unklar",
+            Self::New => crate::de::NEW,
+            Self::Removed => crate::de::REMOVED,
+            Self::Grew => crate::de::GREW,
+            Self::Shrank => crate::de::SHRANK,
+            Self::Reassigned => crate::de::REASSIGNED,
+            Self::Replaced => crate::de::REPLACED,
+            Self::SameSize => crate::de::UNCHANGED,
+            Self::Unknown => crate::de::UNCLEAR,
         }
     }
 }
@@ -67,24 +67,22 @@ fn compatible(before: &Index, now: &Index) -> io::Result<()> {
     complete(before)?;
     complete(now)?;
     if !same_root(&before.root, &now.root) {
-        return Err(invalid("Die Scanordner stimmen nicht überein"));
+        return Err(invalid(crate::de::DIFFERENT_ROOTS));
     }
     if before.elevated != now.elevated {
-        return Err(invalid(
-            "Die Scans wurden mit unterschiedlichen Rechten erstellt",
-        ));
+        return Err(invalid(crate::de::DIFFERENT_RIGHTS));
     }
     if let (Some(old), Some(new)) = (&before.volume, &now.volume)
         && ((old.serial != 0 && new.serial != 0 && old.serial != new.serial)
             || old.remote != new.remote
             || (!old.fs.is_empty() && !new.fs.is_empty() && !old.fs.eq_ignore_ascii_case(&new.fs)))
     {
-        return Err(invalid("Unterschiedliche Volumes oder Dateisysteme"));
+        return Err(invalid(crate::de::DIFFERENT_DEVICES));
     }
     if let (Some(a), Some(b)) = (before.nodes[0].id(), now.nodes[0].id())
         && a != b
     {
-        return Err(invalid("Die Identität des Scanordners hat sich geändert"));
+        return Err(invalid(crate::de::NEW_ROOT));
     }
     Ok(())
 }
@@ -230,7 +228,7 @@ pub(crate) fn compare_view(
                 names.try_reserve(1).map_err(no_memory)?;
             }
             match names.insert(name, 0) {
-                Some(0) => return Err(invalid("Ein aktueller Pfad kommt mehrfach vor")),
+                Some(0) => return Err(invalid(crate::de::DUPLICATE_PATH)),
                 Some(x) => {
                     append(&mut out, &old, &new, Some(x), Some(y), false, metric)?;
                     if before.node(x).is_dir() || now.node(y).is_dir() {

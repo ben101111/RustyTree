@@ -222,6 +222,7 @@ try {
                 "$s | enabled $([TestWindow]::IsWindowEnabled($window)) | $current $title | $(Get-TestStatus)"
             }
             'filter' {$null=[TestWindow]::PutString([TestWindow]::GetDlgItem($window,26),12,0,$s)}
+            'dialog' {$null=Wait-OwnDialog}
             'dlg' {$dlg=Wait-OwnDialog;Start-Sleep -Milliseconds 300;Save-TestWindow $dlg $s;[TestWindow]::Text($dlg)}
             {$_ -in 'ok','cancel'} {
                 $dlg=Wait-OwnDialog
@@ -230,7 +231,7 @@ try {
                 if ($op -eq 'ok' -and [TestWindow]::Text($dlg) -eq 'Tiefgang') {
                     $button=[TestWindow]::FindChild($dlg,'Button',-1)
                     if ($button -ne [IntPtr]::Zero) {
-                        "Confirmation button $([TestWindow]::GetDlgCtrlID($button)) $([TestWindow]::Text($button))"
+                        # Windows 11 can assign IDCANCEL to the sole OK button.
                         if ([TestWindow]::Text($button) -notmatch '^&?OK$'){throw 'unexpected dialog'}
                     }
                 }
@@ -351,7 +352,12 @@ try {
                 }
             }
             'cmd' {$null=[TestWindow]::PostMessage($window,273,[int]$s,0)}
-            'click' {$h=[TestWindow]::GetDlgItem($window,[int]$s);if(![TestWindow]::IsWindowVisible($h)){throw "control hidden $s"};$null=[TestWindow]::PostMessage($h,245,0,0)}
+            'click' {
+                $h=[TestWindow]::GetDlgItem($window,[int]$s)
+                if(![TestWindow]::IsWindowVisible($h)){throw "control hidden $s"}
+                if(![TestWindow]::IsWindowEnabled($h)){throw "control disabled $s"}
+                $null=[TestWindow]::PostMessage($h,245,0,0)
+            }
             'size' {$x,$y=$s.Split('x');$null=[TestWindow]::SetWindowPos($window,0,10,10,[int]$x,[int]$y,4)}
             'path' {$null=[TestWindow]::PutString($edit,12,0,[IO.Path]::GetFullPath($s))}
             'drop' {[TestWindow]::DropPath($window,(Resolve-Path -LiteralPath $s).Path)}
@@ -381,5 +387,8 @@ try {
     if (!$Leave -and !$proc.HasExited) {
         if ($window){$null=[TestWindow]::PostMessage($window,16,0,0)}
         if (!$proc.WaitForExit(3000)){$proc.Kill();throw 'test process did not close'}
+        if ($proc.ExitCode -ne 0){throw "abnormal exit on close ($($proc.ExitCode))"}
+    } elseif (!$Leave) {
+        throw "premature process exit ($($proc.ExitCode))"
     }
 }

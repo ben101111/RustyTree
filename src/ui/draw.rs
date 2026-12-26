@@ -19,9 +19,7 @@ impl App {
         ) || self.view.mode == Mode::Changes
             && ((id == TODAY && self.view.today) || (id == UPDATES && !self.view.today));
         let primary = matches!(id, GO | SEARCH);
-        let disabled = (id == BACK && self.back.is_empty())
-            || (id == FORWARD && self.forward.is_empty())
-            || (id == UP && self.view.focus == 0);
+        let disabled = info.itemState & ODS_DISABLED != 0;
         let base = if primary {
             c.primary
         } else if down {
@@ -67,6 +65,25 @@ impl App {
                         if !self.error.is_empty() && id == STATUS {
                             ink = c.signal;
                         }
+                        // Compact only the painted copy. The native control
+                        // and the tooltip always carry the full status text.
+                        let available = r.right - self.px(24);
+                        let font = &self.skin.regular;
+                        if id == STATUS
+                            && self.error.is_empty()
+                            && dc.width(&label, font) > available
+                        {
+                            if label.starts_with(word::OFFLINE) {
+                                label = label.replacen(word::OFFLINE, word::OFFLINE_SHORT, 1);
+                            }
+                            label = label.replace("    ", "  ");
+                            if label.ends_with(" s")
+                                && dc.width(&label, font) > available
+                                && let Some((before, _)) = label.rsplit_once("  ")
+                            {
+                                label.truncate(before.len());
+                            }
+                        }
                         dc.text(
                             inset(r, self.px(12), 0),
                             &label,
@@ -87,10 +104,10 @@ impl App {
                 };
                 let narrow = r.right < self.px(54);
                 if id == TODAY && r.right < self.px(121) {
-                    label = "Heute".into();
+                    label = word::TODAY_SHORT.into();
                 }
                 if id == UPDATES && r.right < self.px(140) {
-                    label = "Wachstum".into();
+                    label = word::GROWTH_SHORT.into();
                 }
                 if narrow {
                     label.clear();
@@ -247,15 +264,15 @@ impl App {
             let mut r = rect(self.list());
             r.top += self.px(29);
             let text = if self.home {
-                "Laufwerke werden ermittelt …"
+                word::FIND_DRIVES
             } else if self.scanning {
-                "Metadaten werden gelesen …"
+                word::READ_METADATA
             } else if self.view.mode == Mode::Search {
-                "Keine Treffer · Suchbedingungen prüfen"
+                word::NO_RESULTS
             } else if self.view.mode == Mode::Problems {
-                "Keine passenden Hinweise"
+                word::NO_ISSUES
             } else if self.view.mode == Mode::Changes {
-                "Keine Änderungen in dieser Größenansicht"
+                word::UNCHANGED
             } else if !self.busy.is_empty() {
                 &self.busy
             } else if self
@@ -263,9 +280,9 @@ impl App {
                 .as_ref()
                 .is_some_and(|i| i.node(self.view.focus).incomplete())
             {
-                "Inhalt nicht vollständig erfasst · Hinweise öffnen"
+                word::PARTIAL_FOLDER
             } else {
-                "Keine Einträge in dieser Ansicht"
+                word::EMPTY_VIEW
             };
             d.text(
                 r,
@@ -350,9 +367,7 @@ impl App {
                     if let Some(data) = data
                         && self.view.mode == Mode::Tree
                     {
-                        cell.left += self
-                            .px(16 * data.depth.min(25) as i32)
-                            .min((width / 2).max(0));
+                        cell.left += self.branch_indent(data.depth, width);
                         if node.is_some_and(|n| n.first != NONE) {
                             d.text(
                                 box_at(cell.left - 2, r.top, self.px(13), height),
@@ -402,8 +417,9 @@ impl App {
                         .as_ref()
                         .map(|v| (v.total.saturating_sub(v.free), v.total))
                 } else if self.scanning {
-                    (!self.progress.overflow)
-                        .then_some((self.progress.rows[row].logical, self.progress.logical))
+                    let p = &self.progress.rows[row];
+                    (!self.progress.overflow && (p.pending == 0 || p.files > 0))
+                        .then_some((p.logical, self.progress.logical))
                 } else if self.view.mode.grouped() {
                     Some((
                         self.result.groups[self.result.rows[row].key as usize].bytes,

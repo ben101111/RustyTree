@@ -65,6 +65,48 @@ fn owner_selection_and_unknown() {
 }
 
 #[test]
+fn age_column_has_chronological_order_in_both_directions() {
+    use std::sync::atomic::AtomicBool;
+    use tiefgang::filter::DAY;
+    use tiefgang::query::{Column, Mode, View, query};
+    let mut i = Index::new(r"C:\Messung".into());
+    i.ended = 5000 * DAY;
+    for (j, days) in [35, 450, 1, 2000, 110, 0, 12].into_iter().enumerate() {
+        let mut f = row(&format!("D{j}"), j as u8 + 1, 100, 1);
+        f.modified = i.ended - days * DAY;
+        i.push(0, f).unwrap();
+    }
+    i.finish();
+    let mut v = View {
+        mode: Mode::Age,
+        sort: Column::Name,
+        ..View::default()
+    };
+    for desc in [false, true] {
+        v.desc = desc;
+        let q = query(&i, &v, &AtomicBool::new(false)).unwrap();
+        let labels = q
+            .rows
+            .iter()
+            .map(|r| q.groups[r.key as usize].title.as_str())
+            .collect::<Vec<_>>();
+        let mut expected = [
+            "Letzte 24 Stunden",
+            "1 bis 6 Tage",
+            "7 bis 29 Tage",
+            "30 bis 89 Tage",
+            "90 bis 364 Tage",
+            "1 bis unter 3 Jahre",
+            "Mindestens 3 Jahre",
+        ];
+        if !desc {
+            expected.reverse()
+        }
+        assert_eq!(labels, expected);
+    }
+}
+
+#[test]
 fn overflow_and_distinct_volumes() {
     let mut i = Index::new(r"C:\Messung".into());
     let mut e = row("x", 1, u64::MAX - 1, 1);

@@ -182,6 +182,9 @@ pub struct Preview {
     pub logical: u64,
     pub allocated: u64,
     pub files: u32,
+    /// Outstanding traversals in this top-level entry, including itself.
+    /// Distinguish an empty directory from a directory still awaiting a read.
+    pub pending: u32,
     pub modified: u64,
     pub partial: bool,
     pub overflow: bool,
@@ -198,6 +201,8 @@ pub struct Progress {
     pub rows: Vec<Preview>,
     pub finalizing: bool,
     pub merging: bool,
+    /// A subtree update discovered a change outside its boundary.
+    pub rechecking_root: bool,
     pub workers: usize,
 }
 
@@ -285,6 +290,7 @@ fn add_row(p: &mut Progress, index: &Index, id: u32, job: &Job) -> u32 {
         }
         row.allocated = row.allocated.saturating_add(n.allocated);
         row.files += u32::from(!n.is_dir());
+        row.pending += u32::from(n.is_dir() && !n.skipped());
         row.partial |= n.incomplete();
     }
     top
@@ -302,7 +308,7 @@ pub fn scan(
     for part in path.components() {
         match part {
             std::path::Component::ParentDir if !normalized.pop() => {
-                return Err("Ungültiger Scanpfad".into());
+                return Err(crate::de::INVALID_PATH.into());
             }
             std::path::Component::ParentDir | std::path::Component::CurDir => {}
             _ => normalized.push(part),
@@ -310,14 +316,18 @@ pub fn scan(
     }
     let mut index = Index::new(normalized);
     index.elevated = elevated();
-    let root =
-        fs::root_entry(path).map_err(|e| format!("Ordner kann nicht gelesen werden.\n{e}"))?;
+    if !c.proceed() {
+        return Err(crate::de::CANCELLED.into());
+    }
+    let root = fs::root_entry(path).map_err(|e| crate::de::read_root(&e))?;
     index.set_root(root);
-    index.volume = fs::volume(path).ok();
+    if c.proceed() {
+        index.volume = fs::volume(path).ok();
+    }
     let remote = index.volume.as_ref().is_none_or(|v| v.remote);
     let workers = if c.workers > 0 {
         c.workers
-    } else if remote || fs::seek_penalty(path) == Some(true) {
+    } else if remote || !c.proceed() || fs::seek_penalty(path) == Some(true) {
         1
     } else {
         4
@@ -385,7 +395,7 @@ pub fn scan(
             let job = busy[batch.worker].as_ref().unwrap();
             if index.nodes.len() >= memory_check_at {
                 if !c.enough_memory(&index) {
-                    index.problem(0,"Wenig Arbeitsspeicher · Erfassung zum Schutz der bisherigen Werte angehalten".into());
+                    index.problem(0, crate::de::LOW_MEMORY.into());
                     c.cancel();
                     break 'collect;
                 }
@@ -407,13 +417,13 @@ pub fn scan(
                 }
             }
             if let Some(Err(e)) = &batch.done {
-                index.problem(
-                    job.dir,
-                    format!("Verzeichnis nicht vollständig gelesen · {e}"),
-                );
+                index.problem(job.dir, crate::de::read_partial(e));
                 if job.top != NONE {
                     p.rows[job.top as usize].partial = true
                 }
+            }
+            if batch.done.is_some() && job.top != NONE {
+                p.rows[job.top as usize].pending -= 1;
             }
             if first || timer.elapsed() >= Duration::from_millis(100) {
                 p.current.clone_from(&job.path);
@@ -436,23 +446,14 @@ pub fn scan(
             .chain(busy.into_iter().flatten().map(|j| (j.dir, j.top)))
         {
             if skipped < 8192 {
-                index.problem(
-                    dir,
-                    "Abbruch · Verzeichnis nicht vollständig erfasst".into(),
-                );
+                index.problem(dir, crate::de::UNFINISHED.into());
             } else {
                 index.mark_incomplete(dir);
             }
             skipped += 1;
         }
         if skipped > 8192 {
-            index.problem(
-                0,
-                format!(
-                    "Abbruch · {} weitere Ordner nicht vollständig erfasst",
-                    skipped - 8192
-                ),
-            );
+            index.problem(0, crate::de::missed_folders(skipped - 8192));
         }
     }
     p.problems = index.problems.len();
@@ -461,7 +462,7 @@ pub fn scan(
     index.finish();
     if c.cancelled() && !index.cancelled {
         index.cancelled = true;
-        index.problem(0, "Abbruch während der Auswertung".into());
+        index.problem(0, crate::de::STOPPED_EVALUATION.into());
     }
     index.ended = now();
     Ok(index)
@@ -475,10 +476,10 @@ pub fn refresh(
     mut progress: impl FnMut(&Progress),
 ) -> Result<Index, String> {
     if old.offline {
-        return Err("Eine Bestandsdatei kann nicht aktualisiert werden.".into());
+        return Err(crate::de::STATIC_SNAPSHOT.into());
     }
     if id as usize >= old.nodes.len() {
-        return Err("Unbekannter Ordner".into());
+        return Err(crate::de::FOLDER_UNKNOWN.into());
     }
     let id = if old.node(id).is_dir() && !old.node(id).skipped() {
         id
@@ -488,9 +489,46 @@ pub fn refresh(
     if id == 0 {
         return scan(&old.root, c, progress);
     }
+    if !old.cancelled
+        && let Some(updated) = refresh_branch(old, id, c, &mut progress)?
+    {
+        return Ok(updated);
+    }
+    // A name outside the branch was replaced, moved or became inaccessible.
+    // Re-enumerate the *same* root. Do not retain a stale name or infer a
+    // deletion from a failed open. Drop the intermediate arrays before scanning.
+    if c.cancelled() {
+        return Err(crate::de::STOPPED_REFRESH.into());
+    }
+    let result = scan(&old.root, c, |p| {
+        let mut p = p.clone();
+        p.rechecking_root = true;
+        progress(&p);
+    })?;
+    if result.cancelled || c.cancelled() {
+        return Err(crate::de::STOPPED_REFRESH.into());
+    }
+    if result.node(0).id() != old.node(0).id()
+        || old
+            .volume
+            .as_ref()
+            .zip(result.volume.as_ref())
+            .is_some_and(|(a, b)| a.serial != b.serial)
+    {
+        return Err(crate::de::ROOT_UNCERTAIN.into());
+    }
+    Ok(result)
+}
+
+fn refresh_branch(
+    old: &Index,
+    id: u32,
+    c: &Control,
+    mut progress: impl FnMut(&Progress),
+) -> Result<Option<Index>, String> {
     let part = scan(&old.path(id), c, &mut progress)?;
     if part.cancelled || c.cancelled() {
-        return Err("Aktualisierung abgebrochen. Der vorherige Stand bleibt erhalten.".into());
+        return Err(crate::de::STOPPED_REFRESH.into());
     }
     let _worker = c.register();
     progress(&Progress {
@@ -502,24 +540,20 @@ pub fn refresh(
         problems: part.problems.len(),
         ..Default::default()
     });
-    const MEMORY: &str =
-        "Aktualisierung benötigt mehr Arbeitsspeicher. Der vorherige Stand bleibt erhalten.";
+    const MEMORY: &str = crate::de::REFRESH_MEMORY;
     let reserve_error = |_: std::collections::TryReserveError| MEMORY.to_string();
     let verify = || -> Result<(), String> {
         if !c.proceed() {
-            return Err("Aktualisierung abgebrochen. Der vorherige Stand bleibt erhalten.".into());
+            return Err(crate::de::STOPPED_REFRESH.into());
         }
         Ok(())
     };
     let check_root = || -> Result<(), String> {
-        let current = fs::root_entry(&old.root)
-            .map_err(|e| format!("Scanwurzel nicht mehr zugänglich · {e}"))?;
+        let current = fs::root_entry(&old.root).map_err(|e| crate::de::lost_root(&e))?;
         if current.identity != old.node(0).id()
             || (current.identity.is_none() && (old.volume.is_none() || part.volume.is_none()))
         {
-            return Err(
-                "Scanwurzel nicht verifizierbar. Bitte vollständig neu analysieren.".into(),
-            );
+            return Err(crate::de::ROOT_UNCERTAIN.into());
         }
         Ok(())
     };
@@ -534,9 +568,19 @@ pub fn refresh(
         .zip(part.volume.as_ref())
         .is_some_and(|(a, b)| a.serial != b.serial)
     {
-        return Err("Datenträger gewechselt. Bitte vollständig neu analysieren.".into());
+        return Err(crate::de::DEVICE_CHANGED.into());
     }
-    let mut affected = HashSet::new();
+    // Keep only potential hardlink groups, not a second hash table of
+    // every ordinary file. A new alias may replace an unrelated name in
+    // another branch, so looking up just the previously known paths isn't
+    // sufficient when a reported external name cannot be located.
+    #[derive(Default)]
+    struct Group {
+        new_count: u32,
+        new_links: u32,
+        verified_outside: u32,
+    }
+    let mut affected = HashMap::<_, Group>::new();
     let mut removed = Vec::new();
     removed
         .try_reserve_exact(old.nodes.len())
@@ -556,18 +600,27 @@ pub fn refresh(
             check_memory(&updated)?;
         }
         removed[child as usize] = true;
-        if let Some(key) = old.node(child).id() {
+        let n = old.node(child);
+        if !n.is_dir()
+            && n.links != 1
+            && let Some(key) = n.id()
+        {
             affected.try_reserve(1).map_err(reserve_error)?;
-            affected.insert(key);
+            affected.entry(key).or_default();
         }
     }
     for (j, n) in part.nodes.iter().enumerate() {
         if j % 1024 == 0 || c.cancelled() {
             check_memory(&updated)?;
         }
-        if let Some(key) = n.id() {
+        if !n.is_dir()
+            && let Some(key) = n.id()
+            && (n.links != 1 || affected.contains_key(&key))
+        {
             affected.try_reserve(1).map_err(reserve_error)?;
-            affected.insert(key);
+            let group = affected.entry(key).or_default();
+            group.new_count += 1;
+            group.new_links = group.new_links.max(n.links);
         }
     }
     updated.set_root(old.entry(0));
@@ -590,24 +643,30 @@ pub fn refresh(
             continue;
         }
         let mut entry = old.entry(i as u32);
-        if entry.attr & 16 == 0 && entry.identity.is_some_and(|key| affected.contains(&key)) {
+        if entry.attr & 16 == 0
+            && let Some(group) = entry.identity.and_then(|key| affected.get_mut(&key))
+        {
+            verify()?;
             match fs::inspect(&old.path(i as u32)) {
-                Ok(mut fresh) if fresh.attr & 16 == 0 => {
+                Ok(mut fresh) if fresh.attr & 16 == 0 && fresh.identity == entry.identity => {
+                    group.verified_outside += 1;
+                    group.new_links = group.new_links.max(fresh.links.unwrap_or(0));
                     fresh.name = entry.name;
                     entry = fresh;
                     replaced.try_reserve(1).map_err(reserve_error)?;
                     replaced.insert(i as u32);
                 }
-                _ => {
-                    entry.issue="Hardlink außerhalb des Zweigs nicht erneut lesbar. Bitte vollständig neu analysieren.".into();
-                    entry.links = None;
-                    entry.allocated = None;
-                    entry.ads = None;
-                }
+                _ => return Ok(None),
             }
         }
         let parent = remap[old.nodes[i].parent as usize];
         remap[i] = updated.push(parent, entry)?;
+    }
+    if affected
+        .values()
+        .any(|g| g.new_links.saturating_sub(g.new_count) > g.verified_outside)
+    {
+        return Ok(None);
     }
     for issue in &old.problems {
         if c.cancelled() {
@@ -648,8 +707,19 @@ pub fn refresh(
     check_root()?;
     updated.finish();
     verify()?;
+    // A formerly unlinked file can have been moved *into* this subtree.
+    // Its source name is left in the unchanged part of the old index.
+    // Never present both names when a single-link observation contradicts them.
+    if updated
+        .nodes
+        .iter()
+        .enumerate()
+        .any(|(i, n)| n.owner != i as u32 && (n.links == 1 || updated.node(n.owner).links == 1))
+    {
+        return Ok(None);
+    }
     updated.ended = now();
-    Ok(updated)
+    Ok(Some(updated))
 }
 #[cfg(test)]
 mod tests {

@@ -61,6 +61,9 @@ Invoke-DesktopCase 'Hardlinks, Auswahl und Teilaktualisierung' "$samples\02-Hard
 Invoke-DesktopCase 'Lange Pfade und Sonderzeichen' "$samples\03-Sonderfälle" 'ready=Fertig;click=25;wait=180;filter=Schluss;activekey=13;rows=1;shot=Lang;cmd=40;dlg=Pfaddetails;ok;wait=300;key=13;wait=300;shot=Tief'
 Invoke-DesktopCase 'Verweise und gezielte Wiederholung' "$samples\07-Verweise" 'ready=Unvollständig;click=30;rows=2;shot=Hinweise;key=13;dlg=Fehlerdetail;ok;wait=290;click=25;wait=180;filter=Defekt;activekey=13;rows=1;shot=Hinweisfilter;cmd=34;wait=450;ready=Unvollständig'
 Invoke-DesktopCase '4.096 Einträge in einem Ordner' "$samples\08-Breit" 'ready=Fertig;count=4096;key=35;wait=180;selected=4095;shot=Breit;key=36;wait=180;selected=0' 920 540
+if ($Lastbestand) {
+    Invoke-DesktopCase 'Ordnerdialog während des Scanabschlusses' '' "wait=400;path=$Lastbestand;click=3;rows=20;expect=6,Analysiere;cmd=4;dialog;ready=Fertig;expect=6,1\.000\.000 Dateien;filename=$mass;rows=2;wait=220;expect=6,Fertig.*101 Dateien"
+}
 foreach($theme in 'Hell','Dunkel'){
     $choice=if($theme -eq 'Hell'){2}else{3}
     $style="cmd=44;choose=$choice"
@@ -73,6 +76,9 @@ foreach($theme in 'Hell','Dunkel'){
         Invoke-DesktopCase "Laufender Scan $theme" '' "wait=420;$style;path=$Lastbestand;click=3;wait=600;expect=6,Analysiere;shot=Scan$theme;click=14;wait=260;expect=6,Pausiert;shot=Pause$theme;click=14;wait=280;click=15;ready=Teilergebnis;shot=Abbruch$theme" 1366 768
     }
 }
+Invoke-DesktopCase 'Kartenfokus und synchronisierte Auswahl' $demo 'ready=Bestand;key=13;wait=280;key=13;rows=15;click=20;wait=300;activekey=117;focus=23;activekey=9;focus=29;activekey=39;expect=29,Bilder.*17,5 %.*5,3 %;selected=1;shot=Kartenfokus;activekey=13;rows=1400;expect=24,Bilder'
+Invoke-DesktopCase 'Hinweisfilter bei 200 Prozent' "$samples\07-Verweise" 'ready=Unvollständig;cmd=44;choose=9;size=1050x650;click=30;rows=2;shot=KleineHinweise;click=25;wait=160;filter=Defekt;activekey=13;rows=1;click=28;rows=2;expect=6,2 Hinweise;key=27;rows=1;shot=KleinerBaum'
+Invoke-DesktopCase 'Schmale Gruppen und exakte Bytes' $demo 'ready=Bestand;cmd=44;choose=9;size=1050x650;click=55;choose=3;rows=28;shot=KleineGruppen;click=55;choose=4;rows=7;shot=KleinesAlter;click=12;rows=17955;cmd=17;size=925x610;shot=KleineBytes'
 Invoke-DesktopCase 'Kontrast und kleine Fenster' $demo 'ready=Bestand;cmd=44;choose=4;shot=Kontrast;size=790x500;shot=Klein;cmd=44;choose=10;shot=Standard'
 $damaged=Join-Path $out 'Fehler.tfg'
 [IO.File]::WriteAllText($damaged,'Ungültige eigene Prüfdatei')

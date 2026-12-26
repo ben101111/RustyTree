@@ -16,6 +16,17 @@ impl App {
             visible.push(id);
         };
         let narrow = width < self.px(720);
+        enable(self.ctl(BACK), !self.back.is_empty());
+        enable(self.ctl(FORWARD), !self.forward.is_empty());
+        enable(self.ctl(UP), self.view.focus != 0);
+        enable(self.ctl(PAUSE), !self.task.cancelled());
+        enable(self.ctl(STOP), !self.task.cancelled());
+        enable(
+            self.ctl(FOLLOW),
+            self.index
+                .as_ref()
+                .is_some_and(|i| i.node(self.view.focus).first != NONE),
+        );
         let icon = self.px(32);
         let y = gap;
         let mut right = width - outer;
@@ -191,9 +202,26 @@ impl App {
         let usable = width - self.px(21);
         let value = if self.exact { 167 } else { 146 };
         let mut cols = if self.home {
-            vec![(System, 105), (Total, 112), (Free, 110), (Fill, 193)]
+            if self.exact {
+                vec![(Total, 153), (Free, 153), (System, 102), (Fill, 140)]
+            } else if width < self.px(586) {
+                vec![(Total, 95), (Free, 91), (System, 97), (Fill, 119)]
+            } else if width < self.px(760) {
+                vec![(System, 96), (Total, 99), (Free, 98), (Fill, 133)]
+            } else {
+                vec![(System, 105), (Total, 112), (Free, 110), (Fill, 193)]
+            }
         } else if self.view.mode == Mode::Problems {
-            vec![(Cause, 345), (Path, 240)]
+            // Reserve enough room for both the name and the reason. The
+            // complete path stays accessible in the selected issue's details.
+            if width < self.px(734) {
+                vec![(
+                    Cause,
+                    ((usable * 96 / self.dpi as i32) - 181).clamp(128, 345),
+                )]
+            } else {
+                vec![(Cause, 345), (Path, 240)]
+            }
         } else if self.view.mode == Mode::Changes && narrow {
             vec![
                 (Value, if self.exact { 162 } else { 141 }),
@@ -209,7 +237,11 @@ impl App {
                 (Path, 215),
             ]
         } else if self.view.mode.grouped() {
-            vec![(Value, value), (Share, 177), (Files, 110)]
+            if width < self.px(value + 486) {
+                vec![(Value, value), (Files, 92)]
+            } else {
+                vec![(Value, value), (Share, 177), (Files, 110)]
+            }
         } else if !matches!(
             self.view.mode,
             Mode::Tree | Mode::Map | Mode::More(_) | Mode::Direct
@@ -230,7 +262,7 @@ impl App {
             if self.view.mode == Mode::Changes && cols.len() == 2 && rest >= self.px(105) {
                 break;
             }
-            if cols.len() == 2 && cols[1].0 == Path && width >= self.px(428) {
+            if cols.len() == 2 && cols[1].0 == Path && usable >= self.px(cols[0].1 + 235) {
                 cols[1].1 = (cols[1].1 + (rest - self.px(180)) * 96 / self.dpi as i32).max(125);
                 rest = usable - cols.iter().map(|(_, w)| self.px(*w)).sum::<i32>();
                 break;
@@ -270,26 +302,29 @@ impl App {
         match column {
             Name => {
                 if self.home {
-                    "Laufwerk"
+                    word::DRIVE
                 } else if self.view.mode == Mode::Types {
-                    "Erweiterung"
+                    word::EXTENSION
                 } else if self.view.mode == Mode::Age {
-                    "Letzte Änderung"
+                    word::LAST_CHANGE
                 } else {
-                    "Name"
+                    word::NAME
                 }
             }
+            Value if self.scanning => word::LIVE_SIZE,
             Value => self.view.metric.label(),
             Share => {
-                if self.view.mode.grouped() {
-                    "Anteil an Dateien"
+                if self.scanning {
+                    word::LIVE_SHARE
+                } else if self.view.mode.grouped() {
+                    word::FILE_SHARE
                 } else {
-                    "Im Ordner"
+                    word::IN_FOLDER
                 }
             }
-            Files => "Dateien",
-            Dirs => "Ordner",
-            Modified => "Geändert (UTC)",
+            Files => word::FILES,
+            Dirs => word::FOLDERS,
+            Modified => word::MODIFIED,
             Path if matches!(
                 self.view.mode,
                 Mode::Tree
@@ -300,23 +335,23 @@ impl App {
                     | Mode::Direct
             ) =>
             {
-                "Vollständiger Pfad"
+                word::FULL_PATH
             }
-            Path => "Speicherort",
-            Logical => "Größe",
-            Allocated => "Belegt",
-            Unique => "Eindeutig",
-            Ads => "ADS",
-            Type => "Dateityp",
-            Attr => "Attribute",
-            System => "Dateisystem",
-            Total => "Kapazität",
-            Free => "Frei",
-            Fill => "Belegung",
-            Cause => "Ursache und Auswirkung",
-            Delta => "Differenz",
-            Before => "Vorher",
-            Change => "Änderung",
+            Path => word::LOCATION,
+            Logical => word::LOGICAL,
+            Allocated => word::ALLOCATED,
+            Unique => word::UNIQUE_SHORT,
+            Ads => word::ADS,
+            Type => word::TYPE,
+            Attr => word::ATTRIBUTES,
+            System => word::FILE_SYSTEM,
+            Total => word::CAPACITY,
+            Free => word::FREE,
+            Fill => word::USED,
+            Cause => word::ISSUE,
+            Delta => word::DELTA,
+            Before => word::PREVIOUS_VALUE,
+            Change => word::CHANGE,
         }
     }
     pub fn header_title(&self, col: Column) -> String {
@@ -362,11 +397,11 @@ impl App {
                 return match col {
                     Name => d.root.clone(),
                     System => if d.waiting {
-                        "Prüfe …"
+                        word::READING
                     } else if d.remote {
-                        "Auf Anfrage"
+                        word::ON_DEMAND
                     } else {
-                        "Nicht bereit"
+                        word::NOT_READY
                     }
                     .into(),
                     _ => "—".into(),
@@ -377,7 +412,7 @@ impl App {
                     "{}  {}",
                     d.root,
                     if v.label.is_empty() {
-                        "Lokaler Datenträger"
+                        word::LOCAL_DISK
                     } else {
                         &v.label
                     }
@@ -396,7 +431,13 @@ impl App {
             return match col {
                 Name => p.name.clone(),
                 Value if p.overflow => "—".into(),
-                Value => format!("{}{}", size(p.logical), if p.partial { " *" } else { "" }),
+                Value | Files | Share if p.pending > 0 && p.files == 0 => "…".into(),
+                Value => format!(
+                    "{}{}{}",
+                    size(p.logical),
+                    if p.partial { " *" } else { "" },
+                    if p.pending > 0 { " …" } else { "" }
+                ),
                 Files => number(p.files as u64),
                 Modified => date(p.modified),
                 Share if p.overflow || self.progress.overflow => "—".into(),
@@ -488,9 +529,9 @@ impl App {
             Name => {
                 let mut s = i.title(id);
                 if n.owner != id || n.links > 1 {
-                    s.push_str("  ·  Hardlink");
+                    s.push_str(word::LINK_SUFFIX);
                     if n.owner != id && self.view.metric == Metric::Unique {
-                        s.push_str(&format!("  ·  {} Größe", measure(Metric::Logical)));
+                        s.push_str(&format!(template!(SIZE_SUFFIX), measure(Metric::Logical)));
                     }
                 }
                 if !i.kind(id).is_empty() {
@@ -534,7 +575,7 @@ impl App {
             Attr => format!("0x{:04X}", n.attr),
             Type => {
                 if n.is_dir() {
-                    "Ordner".into()
+                    word::FOLDERS.into()
                 } else {
                     query::extension(i, id)
                 }
@@ -558,6 +599,18 @@ impl App {
         s.sort = sort;
         self.navigate(s, false);
     }
+    pub fn branch_indent(&self, depth: u32, width: i32) -> i32 {
+        self.px(16 * depth.min(25) as i32).min((width / 2).max(0))
+    }
+    fn arrow_hit(&self, row: usize, depth: u32, x: i32) -> bool {
+        let mut r = RECT::default();
+        if send(self.list(), LVM_GETITEMRECT, row, (&raw mut r) as isize) == 0 {
+            return false;
+        }
+        let width = send(self.list(), LVM_GETCOLUMNWIDTH, 0, 0) as i32;
+        let start = r.left + self.branch_indent(depth, width);
+        (start + self.px(3)..start + self.px(26)).contains(&x) && x < r.left + width
+    }
     pub fn click(&mut self, row: usize, x: i32) {
         if self.home {
             if let Some(d) = self.disks.get(row) {
@@ -568,7 +621,7 @@ impl App {
         } else if !self.scanning
             && self.view.mode == Mode::Tree
             && let Some(r) = self.result.rows.get(row)
-            && x < self.px(27 + 16 * r.depth.min(25) as i32)
+            && self.arrow_hit(row, r.depth, x)
         {
             self.toggle(r.key);
         }

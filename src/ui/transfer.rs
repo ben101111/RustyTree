@@ -12,9 +12,9 @@ fn file_dialog(owner: HWND, save: bool, ext: &str, title: &str) -> Result<Option
     let filter = wide(format!(
         "{} (*.{ext})\0*.{ext}\0\0",
         match ext {
-            "tfg" => "Tiefgang-Bestand",
-            "csv" => "CSV-Tabelle",
-            _ => "JSON-Daten",
+            "tfg" => word::SNAPSHOT,
+            "csv" => word::CSV,
+            _ => word::JSON,
         }
     ));
     let def = wide(ext);
@@ -49,7 +49,7 @@ fn file_dialog(owner: HWND, save: bool, ext: &str, title: &str) -> Result<Option
         if ok == 0 {
             let error = CommDlgExtendedError();
             if error != 0 {
-                return Err(format!("Dateiauswahl fehlgeschlagen ({error})"));
+                return Err(format!(template!(DIALOG_ERROR), error));
             }
             return Ok(None);
         }
@@ -57,13 +57,13 @@ fn file_dialog(owner: HWND, save: bool, ext: &str, title: &str) -> Result<Option
     let n = buffer
         .iter()
         .position(|&x| x == 0)
-        .ok_or("Dateiname zu lang")?;
+        .ok_or(word::LONG_FILENAME)?;
     let path = PathBuf::from(OsString::from_wide(&buffer[..n]));
     if !path
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case(ext))
     {
-        return Err(format!("Bitte einen Namen mit der Endung .{ext} angeben."));
+        return Err(format!(template!(EXT_REQUIRED), ext));
     }
     Ok(Some(path))
 }
@@ -74,7 +74,7 @@ pub fn clipboard(owner: HWND, clip: u32, data: &[u16]) -> Result<(), String> {
     unsafe {
         let memory = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2);
         if memory.is_null() {
-            return Err("Zu wenig Speicher".into());
+            return Err(word::LOW_MEMORY.into());
         }
         let buffer = GlobalLock(memory);
         if !buffer.is_null() {
@@ -91,7 +91,7 @@ pub fn clipboard(owner: HWND, clip: u32, data: &[u16]) -> Result<(), String> {
             }
         }
         GlobalFree(memory);
-        Err("Zwischenablage ist belegt".into())
+        Err(word::CLIP_BUSY.into())
     }
 }
 
@@ -119,7 +119,7 @@ fn shell(path: &Path, properties: bool) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err("Windows konnte den Pfad nicht anzeigen. Er ist möglicherweise zu lang oder nicht mehr vorhanden.".into())
+        Err(word::SHELL_ERROR.into())
     }
 }
 
@@ -142,13 +142,14 @@ pub enum Document {
 }
 
 impl App {
-    pub fn folder_dialog(&self) {
-        let seq = self.seq;
+    pub fn folder_dialog(&mut self) {
+        self.picker += 1;
+        let id = self.picker;
         let output = self.sender.clone();
         thread::spawn(move || {
             let _apt = Apartment::new();
             let result = browse(output.hwnd as HWND);
-            output.send(Event::Picked(seq, result));
+            output.send(Event::Picked(id, result));
         });
     }
     pub fn send_shell(&mut self, cmd: usize) {
@@ -163,10 +164,7 @@ impl App {
             return;
         }
         if index.offline {
-            message(
-                self.window,
-                "Offline-Bestand · Kein Zugriff auf gespeicherte Pfade.",
-            );
+            message(self.window, word::NO_LIVE_PATHS);
             return;
         }
         let Some(id) = self.first_key() else { return };
@@ -190,7 +188,7 @@ impl App {
         let c = self.task.clone();
         let output = self.sender.clone();
         let seq = self.seq;
-        self.busy = "Pfade werden vorbereitet …".into();
+        self.busy = word::PREPARE_COPY.into();
         self.status();
         // SAFETY: Read a generation number, never any existing clipboard data.
         let clip = unsafe { GetClipboardSequenceNumber() };
@@ -202,7 +200,7 @@ impl App {
                 } else {
                     for key in keys {
                         if c.cancelled() {
-                            return Err("Kopieren abgebrochen".into());
+                            return Err(word::COPY_STOPPED.into());
                         }
                         let path = match mode {
                             Mode::Changes => {
@@ -212,8 +210,8 @@ impl App {
                                 } else {
                                     before
                                         .as_ref()
-                                        .ok_or("Kein älterer Bestand")?
-                                        .path(ch.before.ok_or("Pfad fehlt")?)
+                                        .ok_or(word::NO_PREVIOUS)?
+                                        .path(ch.before.ok_or(word::NO_PATH)?)
                                 }
                             }
                             Mode::Problems => index.path(index.problems[key as usize].node),
@@ -224,7 +222,7 @@ impl App {
                         }
                         data.extend(path.as_os_str().encode_wide());
                         if data.len() > 8 * 1024 * 1024 {
-                            return Err("Mehr als 16 MiB Pfadtext. Bitte die Auswahl als Bericht exportieren.".into());
+                            return Err(word::COPY_LIMIT.into());
                         }
                     }
                 }
@@ -242,10 +240,7 @@ impl App {
         title: &'static str,
     ) {
         if save && self.writer.is_some() {
-            message(
-                self.window,
-                "Es wird bereits gespeichert. Esc bricht den Schreibvorgang ab.",
-            );
+            message(self.window, word::WRITE_ACTIVE);
             return;
         }
         let seq = self.seq;
@@ -268,9 +263,9 @@ impl App {
             return;
         }
         let title = match cmd {
-            SAVE => "Bestand in neuer Datei speichern",
-            COMPARE => "Früheren Bestand zum Vergleich wählen",
-            _ => "Bestand öffnen",
+            SAVE => word::SAVE_TITLE,
+            COMPARE => word::COMPARE_TITLE,
+            _ => word::OPEN_TITLE,
         };
         self.choose_document(Document::Snapshot(cmd), cmd == SAVE, "tfg", title);
     }
@@ -284,7 +279,7 @@ impl App {
                 };
                 self.write_file(move |c| {
                     archive::save(&path, &index, &c.stop)
-                        .map(|_| format!("Bestand gespeichert\n{}", path.display()))
+                        .map(|_| format!(template!(SAVED), path.display()))
                         .map_err(|e| e.to_string())
                 });
             }
@@ -319,7 +314,7 @@ impl App {
         let out = self.sender.clone();
         let seq = self.seq;
         let metric = self.view.metric;
-        self.busy = "Bestände werden verglichen …".into();
+        self.busy = word::COMPARING.into();
         self.status();
         thread::spawn(move || {
             let v = View {
@@ -345,12 +340,12 @@ impl App {
         let pos = anchor(self.ctl(MENU));
         let options = if send(self.list(), LVM_GETSELECTEDCOUNT, 0, 0) > 0 {
             vec![
-                (1, "Aktuelle Ansicht"),
-                (2, "Nur Auswahl"),
-                (3, "Gesamter Scan"),
+                (1, word::CURRENT_VIEW),
+                (2, word::SELECTION),
+                (3, word::EVERYTHING),
             ]
         } else {
-            vec![(1, "Aktuelle Ansicht"), (3, "Gesamter Scan")]
+            vec![(1, word::CURRENT_VIEW), (3, word::EVERYTHING)]
         };
         let seq = self.seq;
         popup(self.window, &options, pos, move |a, which| {
@@ -360,11 +355,11 @@ impl App {
             popup(
                 a.window,
                 &[
-                    (1, "CSV · mit Pfaden"),
-                    (2, "JSON · mit Pfaden"),
+                    (1, word::CSV_CLEAR),
+                    (2, word::JSON_CLEAR),
                     (0, ""),
-                    (3, "CSV · anonymisiert"),
-                    (4, "JSON · anonymisiert"),
+                    (3, word::CSV_ANON),
+                    (4, word::JSON_ANON),
                 ],
                 pos,
                 move |a, typ| {
@@ -380,7 +375,7 @@ impl App {
                         Document::Report(which, typ, fmt),
                         true,
                         ext,
-                        "Bericht in neue Datei exportieren",
+                        word::EXPORT_TITLE,
                     );
                 },
             );
@@ -427,7 +422,7 @@ impl App {
                         .iter()
                         .map(|&k| result.changes[k as usize])
                         .collect::<Vec<_>>();
-                    let old = old.as_deref().ok_or("Kein Vergleich geladen")?;
+                    let old = old.as_deref().ok_or(word::NO_COMPARE)?;
                     if which == 2 {
                         Scope::SelectedChanges(old, &changes)
                     } else {
@@ -438,7 +433,7 @@ impl App {
                 _ => Scope::View(&keys),
             };
             archive::export(&path, &index, scope, fmt, typ >= 3, metric, &c.stop)
-                .map(|_| format!("Bericht gespeichert\n{}", path.display()))
+                .map(|_| format!(template!(EXPORTED), path.display()))
                 .map_err(|e| e.to_string())
         });
     }

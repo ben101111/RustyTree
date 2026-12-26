@@ -20,8 +20,17 @@ struct Data(PathBuf);
 impl Data {
     fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let parent = PathBuf::from("qa").join("archive");
-        fs::create_dir_all(&parent).unwrap();
+        use std::os::windows::fs::MetadataExt;
+        let mut parent = std::env::current_dir().unwrap();
+        for component in ["qa", "archive"] {
+            parent.push(component);
+            match fs::create_dir(&parent) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                other => other.unwrap(),
+            }
+            let meta = fs::symlink_metadata(&parent).unwrap();
+            assert!(meta.is_dir() && meta.file_attributes() & 0x400 == 0);
+        }
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let base = parent.join(format!("Prüfung {}-{id}", std::process::id()));
         fs::create_dir(&base).unwrap();
@@ -468,7 +477,7 @@ fn anonymous_support_reports_never_emit_any_source_text() {
         Scope::Compare(&old, &diff),
         Scope::Groups(&groups),
         Scope::SelectedProblems(&[0]),
-        Scope::SelectedChanges(&old,&diff),
+        Scope::SelectedChanges(&old, &diff),
         Scope::SelectedGroups(&groups),
     ]
     .into_iter()

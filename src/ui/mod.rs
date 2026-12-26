@@ -77,6 +77,7 @@ fn notify(a: &mut App, l: isize) -> isize {
         }
         match header.code {
             NM_CUSTOMDRAW => return a.row_draw(&*(l as *const NMCUSTOMDRAW)),
+            LVN_ODSTATECHANGED if !a.home => a.update_panels(),
             LVN_ITEMCHANGED => {
                 if a.home {
                     let d = &*(l as *const NMLISTVIEW);

@@ -1,0 +1,3 @@
+Bilder/BenHell.png
+Bilder/KarteDunkel.png
+Bilder/VergleichHell.png

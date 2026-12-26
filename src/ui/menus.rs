@@ -51,93 +51,91 @@ impl App {
         };
         let mut m = Vec::new();
         if let Some(id) = self.first_key() {
-            m.push((FILE_INFO, "Eintragsdetails"));
+            m.push((FILE_INFO, word::ENTRY_DETAILS));
             if self.view.mode != Mode::Tree {
-                m.push((SHOW_TREE, "Im Baum zeigen"))
+                m.push((SHOW_TREE, word::IN_TREE))
             }
             if !index.offline {
-                m.push((EXPLORE, "Im Explorer markieren\tStrg+E"));
-                m.push((PROPS, "Eigenschaften\tAlt+Enter"));
+                m.push((EXPLORE, word::OPEN_EXPLORER));
+                m.push((PROPS, word::PROPERTIES));
             }
-            m.push((COPY, "Pfad kopieren\tStrg+C"));
+            m.push((COPY, word::COPY_PATH));
             if index.node(id).links > 1 {
-                m.push((LINKS, "Weitere Namen dieser Datei"));
+                m.push((LINKS, word::ALIASES));
             }
-            m.extend([(0, ""), (SELECT, "Auswahl prüfen\tStrg+P")]);
+            m.extend([(0, ""), (SELECT, word::REVIEW)]);
             if !index.offline {
-                m.push((RECHECK, "Erneut einlesen\tUmschalt+F5"));
+                m.push((RECHECK, word::RECHECK));
             }
         }
         if self.view.mode == Mode::Changes
             && self.first_key().is_none()
             && self.first_selected().is_some()
         {
-            m.push((COPY, "Pfad kopieren\tStrg+C"));
+            m.push((COPY, word::COPY_PATH));
         }
-        m.push((EXPORT, "Exportieren …"));
+        m.push((EXPORT, word::EXPORT));
         if self.view.mode.individual() {
-            m.push((COLUMNS, "Spalten …"));
+            m.push((COLUMNS, word::COLUMNS));
         }
-        m.push((DETAILS, "Scandetails"));
+        m.push((DETAILS, word::DETAILS));
         popup(self.window, &m, pos, App::act);
     }
     pub fn main_menu(&mut self) {
-        let mut m = vec![
-            (BROWSE, "Ordner wählen …\tStrg+O"),
-            (PATH_EDIT, "Pfad eingeben\tStrg+L"),
-        ];
+        let mut m = vec![(BROWSE, word::PICK_FOLDER), (PATH_EDIT, word::EDIT_PATH)];
         if !self.home {
-            m.insert(0, (HOME, "Laufwerke"));
+            m.insert(0, (HOME, word::DRIVES));
         }
         if !self.scanning {
-            m.push((LOAD, "Bestand öffnen …"));
+            m.push((LOAD, word::LOAD));
             if let Some(i) = self.index.as_ref() {
                 if !i.cancelled {
                     if !i.offline {
-                        m.push((SAVE, "Bestand speichern …\tStrg+S"));
+                        m.push((SAVE, word::SAVE));
                     }
-                    m.push((COMPARE, "Mit früherem Bestand vergleichen …"));
+                    m.push((COMPARE, word::COMPARE));
                 }
                 m.extend([
-                    (EXPORT, "Exportieren …"),
+                    (EXPORT, word::EXPORT),
                     (0, ""),
-                    (TAB_EXTRA, "Ansicht wählen …"),
-                    (FIND, "Suchen und filtern\tStrg+F"),
-                    (ISSUES, "Hinweise und Zugriffslücken"),
-                    (DETAILS, "Scandetails"),
+                    (TAB_EXTRA, word::CHOOSE_VIEW),
+                    (FIND, word::SEARCH),
+                    (ISSUES, word::ISSUES),
+                    (DETAILS, word::DETAILS),
                 ]);
                 if !i.offline {
-                    m.push((SUBSCAN, "Aktuellen Ordner neu einlesen"));
+                    m.push((SUBSCAN, word::RELOAD_FOLDER));
                 }
                 if self.view.mode.individual() {
-                    m.push((SELECT, "Auswahl prüfen\tStrg+P"));
+                    m.push((SELECT, word::REVIEW));
                 }
                 m.push((0, ""));
                 if self.view.mode == Mode::Changes {
-                    m.extend([(UPDATES, "Größtes Wachstum"), (TODAY, "Heute am größten")]);
+                    m.extend([(UPDATES, word::GROWTH), (TODAY, word::TODAY)]);
                 }
                 if self.view.mode.individual() {
-                    m.push((COLUMNS, "Spalten …"));
+                    m.push((COLUMNS, word::COLUMNS));
                 }
                 if !self.result.lens.is_empty() {
-                    m.push((LENS_MODE, "Pfadlupe umschalten"));
+                    m.push((LENS_MODE, word::LENS_MODE));
                 }
-                m.push((
-                    EXACT,
-                    if self.exact {
-                        "IEC-Einheiten"
-                    } else {
-                        "Exakte Bytes"
-                    },
-                ));
+                m.push((EXACT, if self.exact { word::IEC } else { word::EXACT }));
             }
         }
-        m.extend([(STYLE, "Darstellung …"), (HELP, "Bedienung und Messwerte")]);
+        m.extend([(STYLE, word::STYLE), (HELP, word::HELP)]);
         popup(self.window, &m, anchor(self.ctl(MENU)), App::act);
     }
     pub fn columns_menu(&mut self) {
         use Column::*;
-        let cols = [Logical, Allocated, Unique, Ads, Dirs, Attr, Type, Path];
+        let mut cols = vec![Logical, Allocated, Unique, Ads, Dirs, Attr, Type];
+        // The location column is integral to ranking, groups' members,
+        // search and hardlink results. Offer only genuinely optional columns.
+        if matches!(
+            self.view.mode,
+            Mode::Tree | Mode::Map | Mode::More(_) | Mode::Direct
+        ) {
+            cols.push(Path);
+        }
         let labels: Vec<_> = cols
             .iter()
             .map(|&c| {
@@ -153,7 +151,7 @@ impl App {
             .enumerate()
             .map(|(i, s)| (i + 1, s.as_str()))
             .collect();
-        items.extend([(0, ""), (100, "Standardbreiten und -spalten")]);
+        items.extend([(0, ""), (100, word::RESTORE_COLUMNS)]);
         popup(self.window, &items, anchor(self.ctl(MENU)), move |a, k| {
             if k == 100 {
                 a.extra.clear();
@@ -173,18 +171,18 @@ impl App {
         popup(
             self.window,
             &[
-                (1, "Systemdesign"),
-                (2, "Hell"),
-                (3, "Dunkel"),
-                (4, "Hoher Kontrast · Systemfarben"),
+                (1, word::SYSTEM_THEME),
+                (2, word::LIGHT),
+                (3, word::DARK),
+                (4, word::HIGH_CONTRAST),
                 (0, ""),
-                (10, "Systemskalierung"),
+                (10, word::SYSTEM_DPI),
                 (100, "100 %"),
                 (125, "125 %"),
                 (150, "150 %"),
                 (200, "200 %"),
                 (0, ""),
-                (9, "Ansicht zurücksetzen"),
+                (9, word::RESET),
             ],
             anchor(self.ctl(MENU)),
             App::apply_style,
@@ -234,9 +232,9 @@ impl App {
             .map(|(n, s)| (n + 1, s.as_str()))
             .collect();
         if start > 0 {
-            items.insert(0, (100, "Weiter nach oben …"));
+            items.insert(0, (100, word::OLDER));
         }
-        items.extend([(0, ""), (101, "Pfad bearbeiten\tStrg+L")]);
+        items.extend([(0, ""), (101, word::CHANGE_PATH)]);
         let seq = self.seq;
         popup(
             self.window,
@@ -260,27 +258,23 @@ impl App {
         let exact = |v| bytes(v, true);
         let total = |v| {
             if n.overflowed() {
-                "unbekannt (Summenüberlauf)".into()
+                word::OVERFLOW.into()
             } else {
                 exact(v)
             }
         };
         let mut s = format!(
-            "{}\n{} bis {} UTC  ·  {}\nStandardscan · Verzeichnis- und Handle-Metadaten, keine Inhalte\n{}\n\n{} Dateipfade   ·   {} Identitäten   ·   {} Ordner\nUnbekannte Identitäten    {}\nGröße    {}\nBelegt    {}  (davon ADS {})\nEindeutig belegt    {}\n",
+            template!(SCAN_DETAILS),
             i.root.display(),
             date(i.started),
             date(i.ended),
-            if i.elevated {
-                "erhöhte Rechte"
-            } else {
-                "Benutzerrechte"
-            },
+            if i.elevated { word::ADMIN } else { word::USER },
             if i.cancelled {
-                "Abgebrochen · Teilergebnis"
+                word::STOPPED_SCAN
             } else if n.incomplete() {
-                "* Unvollständig · Hinweise und Zugriffslücken prüfen"
+                word::INCOMPLETE_SCAN
             } else {
-                "Abgeschlossen · Kein atomarer Zeitpunkt"
+                word::FINISHED_SCAN
             },
             number(n.files as u64),
             number(i.identities as u64),
@@ -293,20 +287,32 @@ impl App {
         );
         if let Some(v) = i.volume.as_ref() {
             let used = v.total.saturating_sub(v.free);
-            s.push_str(&format!("\nVolume {}   {}   {}\nKapazität    {}    Belegt    {}\nFrei    {}    Für das Konto    {}\n",
-                v.root,v.label,v.fs,exact(v.total),exact(used),exact(v.free),exact(v.available)));
+            s.push_str(&format!(
+                template!(VOLUME),
+                v.root,
+                v.label,
+                v.fs,
+                exact(v.total),
+                exact(used),
+                exact(v.free),
+                exact(v.available)
+            ));
             if i.root.parent().is_none() && n.known(Metric::Unique) {
                 let diff = used as i128 - n.unique as i128;
-                s.push_str(&format!("Volume minus erfasst (eindeutig)    {}{}\nMögliche Ursachen sind Metadaten, Schattenkopien, Zugriffslücken oder Änderungen.",if diff>=0{"+"}else{"−"},exact(diff.unsigned_abs() as u64)));
+                s.push_str(&format!(
+                    template!(VOLUME_DIFF),
+                    if diff >= 0 { "+" } else { "−" },
+                    exact(diff.unsigned_abs() as u64)
+                ));
             } else if i.root.parent().is_some() {
-                s.push_str("Teilbaum · keine Differenz zur gesamten Volumebelegung.");
+                s.push_str(word::NOT_VOLUME);
             } else {
-                s.push_str("Differenz wegen unklarer Summen nicht berechenbar.");
+                s.push_str(word::UNCLEAR_DIFF);
             }
         } else {
-            s.push_str("\nKeine verlässlichen Volumewerte verfügbar. Kapazität, freier Platz und Differenz sind unbekannt.");
+            s.push_str(word::NO_VOLUME);
         }
-        s.push_str("\n\nZuordnungen laut Dateisystem. Residente Daten, Deduplizierung und gemeinsame Blöcke können von physisch frei werdenden Bytes abweichen. Hardlinks werden pro Identität dem ersten nativen UTF-16-Pfad zugerechnet.");
+        s.push_str(word::LIMITS);
         message(self.window, &s);
     }
     pub fn issue_info(&self, key: u32) {
@@ -318,16 +324,16 @@ impl App {
         };
         let n = i.node(p.node);
         let effect = if n.skipped() {
-            "Verweis oder Platzhalter. Zielinhalte wurden nicht untersucht."
+            word::LINK_IMPACT
         } else if n.is_dir() {
-            "Der Ordner und seine übergeordneten Summen können unvollständig sein."
+            word::DIR_IMPACT
         } else {
-            "Größe oder Belegung können unvollständig sein. Keine gesicherte Freigabe berechnen."
+            word::FILE_IMPACT
         };
         let retry = if i.offline {
-            "Offline-Bestand. Ein neuer Scan der Quelle ist erforderlich."
+            word::OFFLINE_RETRY
         } else {
-            "Mit Umschalt+F5 den betroffenen Ordner erneut einlesen."
+            word::RETRY
         };
         message(
             self.window,
@@ -347,18 +353,18 @@ impl App {
             if n.known(m) {
                 bytes(n.value(m), true)
             } else {
-                "unbekannt".into()
+                word::UNKNOWN.into()
             }
         };
         let mut s = format!(
-            "{}\n{}   ·   Attribute 0x{:04X}\n\nGröße    {}\nBelegt    {}\nEindeutig belegt    {}\nDavon benannte Datenströme (Belegt)    {}\nEigene benannte Datenströme    {}\nGeändert    {} UTC",
+            template!(ENTRY_INFO),
             i.path(id).display(),
             if !i.kind(id).is_empty() {
                 i.kind(id)
             } else if n.is_dir() {
-                "Ordner"
+                word::FOLDERS
             } else {
-                "Datei"
+                word::FILE
             },
             n.attr,
             val(Metric::Logical),
@@ -367,34 +373,34 @@ impl App {
             if n.ads_known() {
                 bytes(n.ads, true)
             } else {
-                "unbekannt".into()
+                word::UNKNOWN.into()
             },
             if n.ads_known() {
                 bytes(i.own_ads(id), true)
             } else {
-                "unbekannt".into()
+                word::UNKNOWN.into()
             },
             date(n.modified)
         );
         if !n.is_dir() {
             s.push_str(&format!(
-                "\nAnzahl der Namen    {}\nIdentität    {}",
+                template!(LINK_INFO),
                 if n.links == 0 {
-                    "unbekannt".into()
+                    word::UNKNOWN.into()
                 } else {
                     n.links.to_string()
                 },
                 n.id().map_or_else(
-                    || "unbekannt".into(),
+                    || word::UNKNOWN.into(),
                     |x| format!("{:016X} / {:032X}", x.volume, u128::from_le_bytes(x.id))
                 )
             ));
             if n.owner != id {
-                s.push_str(&format!("\nZugeordnet an   {}", i.path(n.owner).display()));
+                s.push_str(&format!(template!(CHARGED_TO), i.path(n.owner).display()));
             }
         }
         if n.incomplete() {
-            s.push_str("\n\n* Werte sind unvollständig. Hinweise prüfen.");
+            s.push_str(word::PARTIAL_VALUES);
         }
         if n.has_issue() {
             for p in i.problems.iter().filter(|p| p.node == id).take(4) {
@@ -408,11 +414,11 @@ impl App {
         let Some(i) = self.index.clone() else { return };
         let ids = self.file_keys();
         if ids.is_empty() {
-            message(self.window, "Zuerst Dateien oder Ordner markieren.");
+            message(self.window, word::SELECT_FIRST);
             return;
         }
         self.cancel_previous();
-        self.busy = "Auswahl wird geprüft …".into();
+        self.busy = word::ESTIMATING.into();
         self.status();
         let seq = self.seq;
         let output = self.sender.clone();
@@ -420,22 +426,22 @@ impl App {
             let s = i.selection(&ids);
             let b = |x| bytes(x, true);
             let result = if s.overflow {
-                "Summenüberlauf · Freigabe nicht berechenbar".to_string()
+                word::ESTIMATE_OVERFLOW.to_string()
             } else {
                 format!(
-                    "{} Markierungen · {} darin bereits enthalten\n\nErfasste Belegung    {}\n− Mehrfach belegte Pfade    {}\n− Verbleibende Hardlinks    {}\n− Unsichere Beiträge    {}\n\nSchätzungsweise freigebbar    {}\n\n{} Pfade ohne bekannte Belegung. {}\n\nJede Identität zählt höchstens einmal. Gemeinsame Blöcke, weitere Referenzen oder offene Handles können die tatsächliche Freigabe beeinflussen. Es wird nichts gelöscht.",
-                    number(ids.len() as u64),
+                    template!(ESTIMATE),
+                    marks(ids.len()),
                     s.nested,
                     b(s.allocated),
                     b(s.duplicates),
                     b(s.retained),
                     b(s.uncertain),
                     b(s.releasable),
-                    s.unknown,
+                    paths(s.unknown),
                     if s.partial || i.cancelled {
-                        "Messung unvollständig."
+                        word::INCOMPLETE_DATA
                     } else {
-                        "Keine garantierte Ersparnis."
+                        word::ESTIMATE_ONLY
                     }
                 )
             };

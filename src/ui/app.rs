@@ -57,6 +57,7 @@ pub struct App {
     pub scanning: bool,
     pub paused: bool,
     pub start: Instant,
+    pub last_refresh: Option<std::time::Duration>,
     pub progress: Progress,
     pub index: Option<Arc<Index>>,
     pub result: Arc<ResultSet>,
@@ -67,6 +68,9 @@ pub struct App {
     pub writer: Option<Arc<Control>>,
     pub closing: bool,
     pub seq: u64,
+    // Completing a scan advances seq to project its first view. A folder
+    // chooser already open at that point still represents the user's intent.
+    pub picker: u64,
     pub sender: Sender,
     pub rx: mpsc::Receiver<Event>,
     pub columns: Vec<(Column, i32)>,
@@ -85,10 +89,7 @@ impl App {
         let edit = child(window, PATH, "Edit", "", ES_AUTOHSCROLL as u32);
         controls[PATH] = edit;
         controls[FILTER] = child(window, FILTER, "Edit", "", ES_AUTOHSCROLL as u32);
-        for (id, label) in [
-            (PATH, "Scanordner oder Laufwerk"),
-            (FILTER, "Name, *.log, typ:pdf, min:1MiB, von:2026-01-01 …"),
-        ] {
+        for (id, label) in [(PATH, word::PATH_HINT), (FILTER, word::FILTER_HINT)] {
             send(
                 controls[id],
                 EM_SETCUEBANNER,
@@ -101,7 +102,7 @@ impl App {
             window,
             LIST,
             "SysListView32",
-            "Ergebnisse",
+            word::RESULTS,
             LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS,
         );
         controls[LIST] = list;
@@ -144,6 +145,7 @@ impl App {
             scanning: false,
             paused: false,
             start: Instant::now(),
+            last_refresh: None,
             progress: Progress::default(),
             index: None,
             result: Arc::default(),
@@ -154,6 +156,7 @@ impl App {
             writer: None,
             closing: false,
             seq: 0,
+            picker: 0,
             sender,
             rx,
             columns: vec![],
@@ -193,6 +196,23 @@ impl App {
     }
     pub fn list(&self) -> HWND {
         self.ctl(LIST)
+    }
+    pub fn edit_hint(&self, id: usize) -> &'static str {
+        if id == PATH {
+            word::PATH_HINT
+        } else if self.view.mode == Mode::Problems {
+            word::ISSUE_HINT
+        } else {
+            word::FILTER_HINT
+        }
+    }
+    pub fn filter_hint(&self) {
+        send(
+            self.ctl(FILTER),
+            EM_SETCUEBANNER,
+            1,
+            wide(self.edit_hint(FILTER)).as_ptr() as isize,
+        );
     }
     pub fn px(&self, n: i32) -> i32 {
         (n * self.dpi as i32 + 48) / 96
@@ -302,6 +322,7 @@ impl App {
             return;
         }
         self.cancel_previous();
+        self.picker += 1;
         self.start = Instant::now();
         self.editing = false;
         self.finding = false;
@@ -339,10 +360,10 @@ impl App {
         let c = self.task.clone();
         let out = self.sender.clone();
         let seq = self.seq;
-        caption(self.ctl(PATH), &path.to_string_lossy());
-        caption(self.ctl(CRUMB), &path.to_string_lossy());
-        caption(self.ctl(METRIC), "Größe");
-        caption(self.ctl(PAUSE), "Pause");
+        native_caption(self.ctl(PATH), path.as_os_str());
+        native_caption(self.ctl(CRUMB), path.as_os_str());
+        caption(self.ctl(METRIC), word::LOGICAL);
+        caption(self.ctl(PAUSE), word::PAUSE);
         self.clear();
         self.set_count();
         self.layout();
@@ -383,7 +404,7 @@ impl App {
         let seq = self.seq;
         let before = self.comparison.clone();
         let c = self.task.clone();
-        self.busy = "Ansicht wird berechnet …".into();
+        self.busy = word::PROJECTING.into();
         self.status();
         let out = self.sender.clone();
         thread::spawn(move || {
@@ -449,6 +470,8 @@ impl App {
                 self.progress = Progress::default();
                 match r {
                     Ok(index) => {
+                        self.last_refresh =
+                            self.refresh_path.as_ref().map(|_| self.start.elapsed());
                         let metric = self.metric_choice.unwrap_or_else(|| index.preferred());
                         let focus = self
                             .refresh_path
@@ -523,6 +546,10 @@ impl App {
                 }
             }
             Event::Route(seq, route) if seq == self.seq => {
+                if route.len() <= 1 {
+                    message(self.window, word::NO_LARGER_FOLDER);
+                    return;
+                }
                 if let Some(&id) = route.last() {
                     self.navigate(
                         View {
@@ -535,7 +562,7 @@ impl App {
                     self.panel.route = route;
                 }
             }
-            Event::Picked(seq, Some(path)) if seq == self.seq => self.begin(path, None),
+            Event::Picked(id, Some(path)) if id == self.picker => self.begin(path, None),
             Event::Compared(seq, r, view) if seq == self.seq => match r {
                 Ok((before, table)) => {
                     self.back.retain(|v| v.mode != Mode::Changes);
@@ -560,18 +587,19 @@ impl App {
                         self.clear();
                         self.result = Arc::new(table);
                         self.finding = matches!(view.mode, Mode::Search | Mode::Problems);
+                        self.view = view;
                         if self.finding {
-                            caption(self.ctl(FILTER), &view.filter);
+                            self.filter_hint();
+                            caption(self.ctl(FILTER), &self.view.filter);
                         }
                         self.editing = false;
-                        self.view = view;
                         self.panel.reset();
                         self.set_count();
                         self.layout();
                         if let Some(i) = self.index.as_deref() {
                             let path = i.path(self.view.focus);
-                            caption(self.ctl(PATH), &path.to_string_lossy());
-                            caption(self.ctl(CRUMB), &path.to_string_lossy());
+                            native_caption(self.ctl(PATH), path.as_os_str());
+                            native_caption(self.ctl(CRUMB), path.as_os_str());
                         }
                         caption(self.ctl(METRIC), self.view.metric.label());
                         self.restore();
@@ -643,27 +671,29 @@ impl App {
         let s = if !self.error.is_empty() {
             self.error.clone()
         } else if self.home {
-            "Enter   Analysieren      ·      Strg+O   Ordner wählen      ·      Ordner hier ablegen"
-                .into()
+            word::HOME_PROMPT.into()
         } else if self.scanning {
             let p = &self.progress;
             let name = if self.task.cancelled() {
-                "Abbruch angefordert"
+                word::CANCEL_REQUEST
             } else if self.paused {
-                "Pausiert"
+                word::PAUSED
             } else if p.merging {
-                "Teilbaum wird eingebunden"
+                word::MERGING
             } else if p.finalizing {
-                "Auswertung"
+                word::FINALIZING
+            } else if p.rechecking_root {
+                word::RECHECK_ROOT
             } else {
-                "Analysiere …"
+                word::SCANNING
             };
             format!(
-                "{name}    {} Dateien    {} Ordner    {} s    {} Hinweise    {}",
-                number(p.files as u64),
+                template!(PROGRESS),
+                name,
+                file_count(p.files as u64),
                 number(p.dirs as u64),
                 format!("{:.1}", self.start.elapsed().as_secs_f32()).replace('.', ","),
-                p.problems,
+                issue_count(p.problems),
                 p.current.display()
             )
         } else if !self.busy.is_empty() {
@@ -671,62 +701,62 @@ impl App {
         } else if let Some(i) = self.index.as_deref() {
             let n = i.node(0);
             let name = if i.cancelled {
-                "Teilergebnis · Abbruch"
+                word::CANCELLED
             } else if i.offline && n.incomplete() {
-                "Bestand · unvollständig"
+                word::FILE_INCOMPLETE
             } else if i.offline {
-                "Bestand · offline"
+                word::OFFLINE
             } else if n.incomplete() {
-                "Unvollständig *"
+                word::INCOMPLETE
             } else {
-                "Fertig"
+                word::COMPLETE
             };
             let summary = if self.view.mode == Mode::Changes && self.view.today {
-                format!("{} aktuelle Dateien", number(self.count() as u64))
+                current_count(self.count())
             } else if self.view.mode == Mode::Changes {
-                format!("{} Änderungen", number(self.count() as u64))
+                change_count(self.count())
             } else if self.view.mode == Mode::Problems {
-                format!("{} Hinweise", number(self.count() as u64))
+                issue_count(self.count())
             } else if !matches!(self.view.mode, Mode::Tree | Mode::Map) {
                 format!(
-                    "{} Treffer    {}{}",
+                    template!(MATCH_COUNT),
                     number(self.count() as u64),
                     bytes(self.result.total, self.exact),
                     if self.result.partial { " *" } else { "" }
                 )
             } else {
                 format!(
-                    "{}    {} Dateien    {} Ordner",
+                    template!(TOTALS),
                     if n.known(self.view.metric) {
                         bytes(n.value(self.view.metric), self.exact)
                     } else {
                         "—".into()
                     },
-                    number(n.files as u64),
+                    file_count(n.files as u64),
                     number(n.dirs as u64)
                 )
             };
-            let seconds =
-                format!("{:.2}", i.ended.saturating_sub(i.started) as f64 / 1e7).replace('.', ",");
-            format!("{name}    {summary}    {seconds} s")
+            let seconds = if let Some(duration) = self.last_refresh {
+                format!(template!(REFRESHED), duration.as_secs_f64()).replace('.', ",")
+            } else {
+                format!("{:.2}", i.ended.saturating_sub(i.started) as f64 / 1e7).replace('.', ",")
+            };
+            format!(template!(TIME_SUMMARY), name, summary, seconds)
         } else {
-            "Auswertung …".into()
+            word::EVALUATING.into()
         };
         let s = if let Some(c) = &self.writer {
             if c.cancelled() {
-                "Speichern wird abgebrochen …".into()
+                word::CANCEL_WRITE.into()
             } else {
-                format!("Speichern …   Esc zum Abbrechen     ·     {s}")
+                format!(template!(WRITING), s)
             }
         } else {
             s
         };
         caption(self.ctl(STATUS), &s);
         if let Some(index) = &self.index {
-            caption(
-                self.ctl(ISSUES),
-                &format!("{} Hinweise", number(index.problems.len() as u64)),
-            );
+            caption(self.ctl(ISSUES), &issue_count(index.problems.len()));
         }
         invalidate(self.ctl(STATUS));
         invalidate(self.ctl(ISSUES));

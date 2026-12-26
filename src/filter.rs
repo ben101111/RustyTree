@@ -12,7 +12,7 @@ use windows_sys::Win32::{
 pub const DAY: u64 = 864_000_000_000;
 
 fn day(s: &str) -> Result<u64, String> {
-    let error = "Datum als JJJJ-MM-TT oder TT.MM.JJJJ angeben";
+    let error = crate::de::DATE;
     let parts = s
         .split(['-', '.'])
         .map(|p| p.parse::<u16>())
@@ -49,9 +49,9 @@ fn amount(s: &str) -> Result<u64, String> {
         "mb" => 1_000_000,
         "gb" => 1_000_000_000,
         "tb" => 1_000_000_000_000,
-        _ => return Err("Unbekannte Einheit · z. B. min:64MiB".into()),
+        _ => return Err(crate::de::UNIT.into()),
     };
-    let err = "Ungültige Größe · z. B. max:1,5GiB";
+    let err = crate::de::AMOUNT;
     let (whole, frac) = s[..stop].split_once([',', '.']).unwrap_or((&s[..stop], ""));
     if frac.len() > 12
         || whole.is_empty()
@@ -69,7 +69,7 @@ fn amount(s: &str) -> Result<u64, String> {
         .checked_mul(mul)
         .ok_or(err)?;
     if !scaled.is_multiple_of(divisor) {
-        return Err("Grenze muss ganze Bytes ergeben".into());
+        return Err(crate::de::FULL_BYTE.into());
     }
     u64::try_from(scaled / divisor).map_err(|_| err.into())
 }
@@ -147,17 +147,14 @@ impl Filter {
                 }
                 let (key, value) = token.split_once(':').unwrap_or(("", &token));
                 if value.is_empty() {
-                    return Err(format!("Fehlender Wert für {key}"));
+                    return Err(crate::de::missing(key));
                 }
                 match key {
                     "typ" | "ext" => {
                         for s in value.split(',') {
                             let ext = s.trim_start_matches('.');
                             if ext.is_empty() {
-                                return Err(
-                                    "Leere Erweiterung. Für Dateien ohne Endung typ:ohne angeben."
-                                        .into(),
-                                );
+                                return Err(crate::de::EXTENSION.into());
                             }
                             f.ext.push(if s == "ohne" {
                                 String::new()
@@ -171,13 +168,13 @@ impl Filter {
                     "max" => f.hi = Some(amount(value)?),
                     "von" => f.from = Some(day(value)?),
                     "bis" => {
-                        f.until = Some(day(value)?.checked_add(DAY).ok_or("Ungültiges Enddatum")?)
+                        f.until = Some(day(value)?.checked_add(DAY).ok_or(crate::de::END_DATE)?)
                     }
                     "" | "name" => f.words.push(Pattern::new(value)),
                     _ if token.contains(['\\', '/']) => {
                         f.path.push(Pattern::new(&token.replace('/', r"\")))
                     }
-                    _ => return Err(format!("Unbekannter Filter {key} · Suchhilfe im Menü")),
+                    _ => return Err(crate::de::unknown_filter(key)),
                 }
                 token.clear();
             } else {
@@ -185,12 +182,12 @@ impl Filter {
             }
         }
         if in_quotes {
-            return Err("Schließendes Anführungszeichen fehlt".into());
+            return Err(crate::de::CLOSING_QUOTE.into());
         }
         if f.lo.zip(f.hi).is_some_and(|(lo, hi)| lo > hi)
             || f.from.zip(f.until).is_some_and(|(lo, hi)| lo >= hi)
         {
-            return Err("Die Untergrenze liegt nach der Obergrenze.".into());
+            return Err(crate::de::RANGE.into());
         }
         Ok(f)
     }

@@ -20,9 +20,9 @@ impl Segment {
     pub fn label(&self, index: &Index) -> String {
         match &self.target {
             Target::Item(id) => index.title(*id),
-            Target::Direct => "Dateien hier".to_string(),
-            Target::More(ids) => format!("Weitere ({})", ids.len()),
-            Target::Streams => "Ordner-ADS".to_string(),
+            Target::Direct => crate::de::DIRECT.to_string(),
+            Target::More(ids) => crate::de::more(ids.len()),
+            Target::Streams => crate::de::STREAMS.to_string(),
         }
     }
     pub fn contains(&self, index: &Index, dir: u32, id: u32) -> bool {

@@ -85,13 +85,13 @@ impl App {
                     message(
                         self.window,
                         &format!(
-                            "{}\n{}\nFrüher   {}",
+                            template!(PREVIOUS),
                             old.path(id).display(),
                             ch.kind.label(),
                             if old.node(id).known(self.view.metric) {
                                 bytes(old.node(id).value(self.view.metric), true)
                             } else {
-                                "unbekannt".into()
+                                word::UNKNOWN.into()
                             }
                         ),
                     );
@@ -133,6 +133,7 @@ impl App {
             return;
         }
         self.finding = true;
+        self.filter_hint();
         self.layout();
         focus(self.ctl(FILTER));
         send(self.ctl(FILTER), EM_SETSEL, 0, -1);
@@ -168,6 +169,7 @@ impl App {
             }
             HOME => {
                 self.cancel_previous();
+                self.picker += 1;
                 self.home = true;
                 self.index = None;
                 self.error.clear();
@@ -204,13 +206,15 @@ impl App {
             }
             STOP if self.scanning => {
                 self.task.cancel();
+                enable(self.ctl(PAUSE), false);
+                enable(self.ctl(STOP), false);
                 let c = self.task.clone();
                 thread::spawn(move || c.interrupt_io());
                 self.status();
             }
             STOP if !self.busy.is_empty() => {
                 self.cancel_previous();
-                self.error = "Vorgang abgebrochen".into();
+                self.error = word::STOPPED.into();
                 self.status();
             }
             STOP if self.writer.is_some() => {
@@ -224,19 +228,23 @@ impl App {
                 self.task.pause(self.paused);
                 caption(
                     self.ctl(PAUSE),
-                    if self.paused { "Fortsetzen" } else { "Pause" },
+                    if self.paused {
+                        word::CONTINUE
+                    } else {
+                        word::PAUSE
+                    },
                 );
                 self.status();
             }
             MENU => self.main_menu(),
             TAB_EXTRA => {
                 let items = [
-                    (TREE, "Ordner"),
-                    (LARGEST, "Größte Dateien"),
-                    (TYPES, "Dateitypen"),
-                    (AGE, "Alter"),
-                    (MAP, "Speicherkarte"),
-                    (FOLLOW, "Größtem Zweig folgen"),
+                    (TREE, word::FOLDERS),
+                    (LARGEST, word::LARGEST),
+                    (TYPES, word::TYPES),
+                    (AGE, word::AGE),
+                    (MAP, word::MAP),
+                    (FOLLOW, word::FOLLOW),
                 ];
                 popup(self.window, &items, anchor(self.ctl(MENU)), App::act);
             }
@@ -249,7 +257,7 @@ impl App {
             METRIC if !self.scanning => {
                 popup(
                     self.window,
-                    &[(1, "Größe"), (2, "Belegt"), (3, "Eindeutig belegt")],
+                    &[(1, word::LOGICAL), (2, word::ALLOCATED), (3, word::UNIQUE)],
                     anchor(self.ctl(METRIC)),
                     App::set_metric,
                 );
@@ -370,7 +378,15 @@ impl App {
             RESET => {
                 caption(self.ctl(FILTER), "");
                 self.finding = false;
-                self.go(self.view.focus, Mode::Tree);
+                let keep_issues = self.view.mode == Mode::Problems && !self.view.filter.is_empty();
+                self.go(
+                    self.view.focus,
+                    if keep_issues {
+                        Mode::Problems
+                    } else {
+                        Mode::Tree
+                    },
+                );
             }
             FILE_INFO => {
                 if self.view.mode == Mode::Problems

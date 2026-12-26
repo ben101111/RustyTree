@@ -263,33 +263,33 @@ fn bucket(index: &Index, key: u32, age: bool) -> String {
     if !age {
         let ext = extension(index, key);
         return if ext.is_empty() {
-            "Ohne Erweiterung".into()
+            crate::de::NO_EXTENSION.into()
         } else {
             ext
         };
     }
     let timestamp = index.node(key).modified;
     if timestamp == 0 {
-        return "Unbekannt".into();
+        return crate::de::UNKNOWN.into();
     }
     if timestamp > index.ended {
-        return "Nach Scanende".into();
+        return crate::de::FUTURE.into();
     }
     match (index.ended - timestamp) / DAY {
-        0 => "Letzte 24 Stunden",
-        1..=6 => "1 bis 6 Tage",
-        7..=29 => "7 bis 29 Tage",
-        30..=89 => "30 bis 89 Tage",
-        90..=364 => "90 bis 364 Tage",
-        365..=1094 => "1 bis unter 3 Jahre",
-        _ => "Mindestens 3 Jahre",
+        0 => crate::de::DAY,
+        1..=6 => crate::de::WEEK,
+        7..=29 => crate::de::MONTH,
+        30..=89 => crate::de::QUARTER,
+        90..=364 => crate::de::YEAR,
+        365..=1094 => crate::de::THREE_YEARS,
+        _ => crate::de::OLDER,
     }
     .into()
 }
 
 fn check(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Relaxed) {
-        Err("Abgebrochen".into())
+        Err(crate::de::CANCELLED.into())
     } else {
         Ok(())
     }
@@ -312,7 +312,7 @@ fn order(
     let mut buffer = Vec::new();
     buffer
         .try_reserve_exact(rows.len())
-        .map_err(|_| "Zu wenig Speicher zum Sortieren")?;
+        .map_err(|_| crate::de::SORT_MEMORY)?;
     while width < rows.len() {
         for run in rows.chunks_mut(width * 2) {
             check(cancel)?;
@@ -441,6 +441,9 @@ pub fn project(
         Mode::Age | Mode::Types => {
             let by_age = v.mode == Mode::Age;
             let mut groups = HashMap::<String, u32>::new();
+            // Age buckets do not overlap. Any observed timestamp in the
+            // bucket is a chronological sort key independent of its label.
+            let mut times = Vec::new();
             for key in index.descendants(v.focus) {
                 check(cancel)?;
                 let n = index.node(key);
@@ -453,6 +456,9 @@ pub fn project(
                 } else {
                     let j = r.groups.len() as u32;
                     groups.insert(name.clone(), j);
+                    if by_age {
+                        times.push(n.modified);
+                    }
                     r.groups.push(GroupRow {
                         title: name,
                         bytes: 0,
@@ -466,13 +472,13 @@ pub fn project(
                 group.bytes = group
                     .bytes
                     .checked_add(n.value(v.metric))
-                    .ok_or("Summenüberlauf in Dateigruppe")?;
+                    .ok_or(crate::de::GROUP_OVERFLOW)?;
                 group.count += 1;
                 group.incomplete |= n.incomplete() || !n.known(v.metric);
                 r.total = r
                     .total
                     .checked_add(n.value(v.metric))
-                    .ok_or("Summenüberlauf in der Dateisumme")?;
+                    .ok_or(crate::de::FILES_OVERFLOW)?;
             }
             r.partial = dir.incomplete();
             order(
@@ -481,6 +487,7 @@ pub fn project(
                     let a = &r.groups[x.key as usize];
                     let b = &r.groups[y.key as usize];
                     direction(match v.sort {
+                        Column::Name if by_age => times[x.key as usize].cmp(&times[y.key as usize]),
                         Column::Name => a.title.cmp(&b.title),
                         Column::Files => a.count.cmp(&b.count),
                         _ => a.bytes.cmp(&b.bytes),
@@ -523,7 +530,7 @@ pub fn project(
             return Ok(r);
         }
         Mode::Changes => {
-            let before = before.ok_or("Kein älterer Bestand geladen")?;
+            let before = before.ok_or(crate::de::NO_BASELINE)?;
             r.changes = archive::compare_view(before, index, v.metric, cancel, v.today)
                 .map_err(|e| e.to_string())?;
             for pos in 0..r.changes.len() {
@@ -570,12 +577,12 @@ pub fn project(
                 matched[i] = true
             } else if matched[i] {
                 if n.overflowed() {
-                    return Err("Summenüberlauf im gewählten Ordner".into());
+                    return Err(crate::de::FOLDER_OVERFLOW.into());
                 }
                 r.total = r
                     .total
                     .checked_add(n.value(v.metric))
-                    .ok_or("Summenüberlauf in der Treffermenge")?;
+                    .ok_or(crate::de::HITS_OVERFLOW)?;
                 r.partial |= n.incomplete();
             }
         }
@@ -583,12 +590,12 @@ pub fn project(
         for row in &r.rows {
             let n = index.node(row.key);
             if n.overflowed() {
-                return Err("Summenüberlauf im gewählten Ordner".into());
+                return Err(crate::de::FOLDER_OVERFLOW.into());
             }
             r.total = r
                 .total
                 .checked_add(n.value(v.metric))
-                .ok_or("Summenüberlauf in der Treffermenge")?;
+                .ok_or(crate::de::HITS_OVERFLOW)?;
             r.partial |= n.incomplete() || !n.known(v.metric);
         }
     }

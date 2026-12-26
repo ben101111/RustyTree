@@ -93,7 +93,7 @@ impl Colors {
                     signal: rgb(0xffc073),
                     primary: rgb(0x2cc8ab),
                     on_primary: rgb(0x092e32),
-                    scale: [0x378a83, 0x457299, 0x59748b, 0x776b9b, 0x577a77, 0x525f6d].map(rgb),
+                    scale: [0x2e756f, 0x426c93, 0x506b81, 0x6c608f, 0x4d706e, 0x626777].map(rgb),
                     dark: true,
                     hc: false,
                 };

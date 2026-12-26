@@ -508,6 +508,109 @@ fn hardlinks_deterministic_with_partial_refresh_and_external_name() {
 }
 
 #[test]
+fn move_into_refreshed_branch_does_not_duplicate_single_link_bytes() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let branch = root.join("Ziel");
+    fs::create_dir(&branch).unwrap();
+    let old_name = root.join("Vorher");
+    let new_name = branch.join("Danach");
+    File::create_new(&old_name).unwrap().set_len(16384).unwrap();
+    let initial = stable(root);
+    fs::rename(old_name, new_name).unwrap();
+    let updated = refresh(&initial, id(&initial, "Ziel"), &Control::default(), |_| {}).unwrap();
+    assert_totals(&updated, oracle::scan(root).unwrap());
+    assert_eq!(updated.node(0).files, 1);
+    assert_eq!(updated.node(0).logical, 16384);
+    assert!(!updated.node(0).incomplete());
+}
+
+#[test]
+fn newly_linked_outside_name_cannot_retain_an_obsolete_free_estimate() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    for folder in ["A", "B"] {
+        fs::create_dir(root.join(folder)).unwrap();
+    }
+    let a = root.join(r"A\x");
+    let b = root.join(r"B\y");
+    File::create_new(&a).unwrap().set_len(4096).unwrap();
+    File::create_new(&b).unwrap().set_len(100 * MIB).unwrap();
+    let original = stable(root);
+    let prior = original.selection(&[id(&original, "B")]);
+    assert!(prior.releasable > 0);
+    fs::remove_file(&b).unwrap();
+    fs::hard_link(&a, &b).unwrap();
+    let mut full = false;
+    let updated = refresh(&original, id(&original, "A"), &Control::default(), |p| {
+        full |= p.rechecking_root
+    })
+    .unwrap();
+    assert!(full);
+    assert_totals(&updated, oracle::scan(root).unwrap());
+    assert_eq!(updated.node(0).logical, 8192);
+    let new = updated.selection(&[id(&updated, "B")]);
+    assert_eq!(new.releasable, 0);
+    assert_eq!(new.retained, oracle::file(&a).unwrap().allocated);
+    let control = Control::default();
+    control.cancel();
+    let stopped = scan(&root.join("KeinDateizugriff"), &control, |_| {}).unwrap_err();
+    assert_eq!(stopped, tiefgang::de::CANCELLED);
+}
+
+#[test]
+fn refresh_rechecks_a_missing_or_replaced_name_outside_the_branch() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    for folder in ["A", "B", "C"] {
+        fs::create_dir(root.join(folder)).unwrap();
+    }
+    let a = root.join(r"A\x");
+    let b = root.join(r"B\y");
+    let c = root.join(r"C\z");
+    File::create_new(&a).unwrap().set_len(4096).unwrap();
+    File::create_new(&c).unwrap().set_len(8192).unwrap();
+    fs::hard_link(&a, &b).unwrap();
+    let original = stable(root);
+    let focus = id(&original, "A");
+    let check = || {
+        let mut fallback = false;
+        let updated = refresh(&original, focus, &Control::default(), |p| {
+            fallback |= p.rechecking_root;
+        })
+        .unwrap();
+        assert!(fallback);
+        assert_totals(&updated, oracle::scan(root).unwrap());
+        let new = stable(root);
+        assert_eq!(updated.selection(&[0]), new.selection(&[0]));
+        assert!(!updated.node(0).incomplete());
+        for folder in ["A", "B", "C"] {
+            let x = updated.node(id(&updated, folder));
+            let y = new.node(id(&new, folder));
+            assert_eq!(
+                (x.files, x.logical, x.allocated, x.unique),
+                (y.files, y.logical, y.allocated, y.unique)
+            );
+        }
+    };
+    fs::remove_file(&b).unwrap();
+    check();
+    fs::hard_link(&c, &b).unwrap();
+    check();
+    let control = Control::default();
+    assert!(
+        refresh(&original, focus, &control, |p| if p.rechecking_root {
+            control.cancel()
+        })
+        .is_err()
+    );
+    assert_eq!(original.node(0).logical, 16384);
+    fs::remove_file(&b).unwrap();
+    fs::create_dir(&b).unwrap();
+    check();
+}
+
+#[test]
 fn changed_lengths_survive_snapshot_roundtrip_and_report_signed_deltas() {
     let scratch = Scratch::new();
     let root = scratch.0.join("Daten");

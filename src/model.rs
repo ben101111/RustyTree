@@ -33,9 +33,9 @@ pub enum Metric {
 impl Metric {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Logical => "Größe",
-            Self::Allocated => "Belegt",
-            Self::Unique => "Eindeutig belegt",
+            Self::Logical => crate::de::LOGICAL,
+            Self::Allocated => crate::de::ALLOCATED,
+            Self::Unique => crate::de::UNIQUE,
         }
     }
 }
@@ -228,7 +228,7 @@ impl Index {
         self.nodes
             .try_reserve_exact(n)
             .and_then(|_| self.names.try_reserve_exact(units))
-            .map_err(|_| "Zu wenig Arbeitsspeicher für den Index".into())
+            .map_err(|_| crate::de::NO_INDEX_MEMORY.into())
     }
 
     pub(crate) fn reserved_bytes(&self) -> usize {
@@ -242,13 +242,13 @@ impl Index {
     pub fn push(&mut self, parent: u32, e: Entry) -> Result<u32, String> {
         let id = self.nodes.len();
         if id >= NONE as usize || self.names.len() + e.name.len() > u32::MAX as usize {
-            return Err("Indexgrenze erreicht".into());
+            return Err(crate::de::INDEX_LIMIT.into());
         }
         let Some(p) = self.nodes.get(parent as usize) else {
-            return Err("Ungültiger Elternordner".into());
+            return Err(crate::de::BAD_PARENT.into());
         };
         if !p.is_dir() || e.name.is_empty() {
-            return Err("Ungültiger Indexeintrag".into());
+            return Err(crate::de::BAD_ENTRY.into());
         }
         let mut n = Node::new(id as u32, parent, self.names.len() as u32, &e);
         n.next = p.first;
@@ -260,7 +260,7 @@ impl Index {
         };
         reserve
             .and_then(|_| self.names.try_reserve(e.name.len()))
-            .map_err(|_| "Arbeitsspeicher erschöpft".to_string())?;
+            .map_err(|_| crate::de::EXHAUSTED.to_string())?;
         self.names.extend_from_slice(&e.name);
         self.nodes[parent as usize].first = id as u32;
         self.nodes.push(n);
@@ -396,10 +396,7 @@ impl Index {
         let mut ids = Vec::new();
         let enough = ids.try_reserve_exact(self.nodes.len()).is_ok();
         if !enough {
-            self.problem(
-                0,
-                "Zu wenig Speicher für die Bereinigung der Identitäten".into(),
-            );
+            self.problem(0, crate::de::NO_GROUP_MEMORY.into());
         }
         for (i, n) in self.nodes.iter_mut().enumerate() {
             let id = i as u32;
@@ -477,7 +474,7 @@ impl Index {
                 }
             }
             if mismatch && base.flags & HAS_ISSUE == 0 {
-                self.problem(owner,"Abweichende Metadaten mehrerer Namen. Datei während der Erfassung möglicherweise geändert.".into());
+                self.problem(owner, crate::de::CONFLICT.into());
             }
         }
         drop(ids);
@@ -514,12 +511,9 @@ impl Index {
             && !self
                 .problems
                 .iter()
-                .any(|p| p.message.starts_with("Summenüberlauf"))
+                .any(|p| p.message == crate::de::OVERFLOW)
         {
-            self.problem(
-                0,
-                "Summenüberlauf · Betroffene Werte nicht darstellbar".into(),
-            );
+            self.problem(0, crate::de::OVERFLOW.into());
         }
         if self.cancelled {
             self.nodes[0].flags |= PARTIAL;

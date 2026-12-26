@@ -8,6 +8,9 @@ pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
 }
 pub fn caption(w: HWND, s: &str) {
+    native_caption(w, OsStr::new(s));
+}
+pub fn native_caption(w: HWND, s: &OsStr) {
     // SAFETY: NUL-terminated temporary lives through the synchronous call.
     unsafe {
         SetWindowTextW(w, wide(s).as_ptr());
@@ -33,6 +36,15 @@ pub fn show(w: HWND, visible: bool) {
     // SAFETY: Child belongs to the calling thread.
     unsafe {
         ShowWindow(w, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+    }
+}
+pub fn enable(w: HWND, enabled: bool) {
+    // SAFETY: Only our own controls. Expose actual availability to tab
+    // navigation and UI Automation as well as to the owner-draw painter.
+    unsafe {
+        if (IsWindowEnabled(w) != 0) != enabled {
+            EnableWindow(w, enabled.into());
+        }
     }
 }
 pub fn place(w: HWND, x: i32, y: i32, width: i32, height: i32) {
@@ -220,7 +232,7 @@ pub fn browse(owner: HWND) -> Option<PathBuf> {
     // the COM allocator. The destination length is in UTF-16 units.
     unsafe {
         let mut name = [0u16; 260];
-        let title = wide("Ordner für die Analyse wählen");
+        let title = wide(word::FOLDER_TITLE);
         let b = BROWSEINFOW {
             hwndOwner: owner,
             pszDisplayName: name.as_mut_ptr(),
